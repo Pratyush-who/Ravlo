@@ -32,7 +32,6 @@ type recordEventRequest struct {
 	OccurredAt *time.Time      `json:"occurred_at"`
 }
 
-// Record ingests a single product or gameplay telemetry event.
 func (h *Handler) Record(w http.ResponseWriter, r *http.Request) {
 	var req recordEventRequest
 	if err := httpapi.DecodeJSON(r, &req); err != nil {
@@ -40,11 +39,11 @@ func (h *Handler) Record(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var playerID *uuid.UUID
-	if installationID := strings.TrimSpace(r.Header.Get(identity.InstallationHeader)); installationID != "" {
-		if player, err := h.identitySvc.GetByInstallationID(r.Context(), installationID); err == nil {
-			id := player.ID
-			playerID = &id
+	var installationID *uuid.UUID
+	if token := strings.TrimSpace(r.Header.Get(identity.TokenHeader)); token != "" {
+		if inst, err := h.identitySvc.ResolveByToken(r.Context(), token); err == nil {
+			id := inst.ID
+			installationID = &id
 		}
 	}
 
@@ -54,12 +53,12 @@ func (h *Handler) Record(w http.ResponseWriter, r *http.Request) {
 	}
 
 	eventID, err := h.service.Record(r.Context(), EventInput{
-		PlayerID:   playerID,
-		EventName:  req.EventName,
-		Properties: req.Properties,
-		Platform:   req.Platform,
-		AppVersion: req.AppVersion,
-		OccurredAt: occurredAt,
+		InstallationID: installationID,
+		EventName:      req.EventName,
+		Properties:     req.Properties,
+		Platform:       req.Platform,
+		AppVersion:     req.AppVersion,
+		OccurredAt:     occurredAt,
 	})
 	if err != nil {
 		if errors.Is(err, ErrInvalidEventName) {

@@ -8,9 +8,14 @@ class LeaderboardRepository {
 
   Future<LeaderboardPage> fetchDailyLeaderboard({int limit = 50}) async {
     final data = await _apiClient.get(
-      '/v1/leaderboard/daily',
+      '/api/v1/leaderboard/daily',
       queryParameters: {'limit': limit},
     );
     return LeaderboardPage.fromJson(data);
+  }
+
+  Future<MyRankSummary> fetchMyRank() async {
+    final data = await _apiClient.get('/api/v1/leaderboard/daily/me');
+    return MyRankSummary.fromJson(data);
   }
 }

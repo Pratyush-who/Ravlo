@@ -2,7 +2,6 @@ import 'package:daily_mind/core/persistence/local_store.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
-/// SQLite-backed offline persistence for Android and iOS.
 class SqliteLocalStore implements LocalStore {
   Database? _db;
 
@@ -77,11 +76,7 @@ class SqliteLocalStore implements LocalStore {
 
   @override
   Future<void> remove(String key) async {
-    await _requireDb.delete(
-      'kv_store',
-      where: 'key = ?',
-      whereArgs: [key],
-    );
+    await _requireDb.delete('kv_store', where: 'key = ?', whereArgs: [key]);
   }
 
   @override
@@ -113,5 +108,20 @@ class SqliteLocalStore implements LocalStore {
     );
     if (rows.isEmpty) return null;
     return rows.first['payload'] as String?;
+  }
+
+  @override
+  Future<void> clearCacheNamespace(String namespace) async {
+    await _requireDb.delete(
+      'json_cache',
+      where: 'namespace = ?',
+      whereArgs: [namespace],
+    );
+  }
+
+  @override
+  Future<void> clearAll() async {
+    await _requireDb.delete('kv_store');
+    await _requireDb.delete('json_cache');
   }
 }

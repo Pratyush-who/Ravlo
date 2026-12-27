@@ -11,27 +11,61 @@ import (
 
 const getPlatformSummary = `-- name: GetPlatformSummary :one
 SELECT
-    (SELECT COUNT(*)::bigint FROM players) AS total_players,
-    (SELECT COUNT(*)::bigint FROM mini_games) AS total_mini_games,
+    (SELECT COUNT(*)::bigint FROM installations) AS total_installations,
+    (SELECT COUNT(*)::bigint FROM games) AS total_games,
     (SELECT COUNT(*)::bigint FROM daily_challenges) AS total_daily_challenges,
-    (SELECT COUNT(*)::bigint FROM game_attempts WHERE status = 'completed' AND is_valid = TRUE) AS total_completed_attempts
+    (SELECT COUNT(*)::bigint FROM attempts WHERE status = 'completed' AND validation_status = 'accepted') AS total_accepted_attempts,
+    (SELECT COUNT(*)::bigint FROM attempts WHERE status = 'flagged' OR validation_status = 'flagged') AS total_flagged_attempts
 `
 
 type GetPlatformSummaryRow struct {
-	TotalPlayers           int64 `json:"total_players"`
-	TotalMiniGames         int64 `json:"total_mini_games"`
-	TotalDailyChallenges   int64 `json:"total_daily_challenges"`
-	TotalCompletedAttempts int64 `json:"total_completed_attempts"`
+	TotalInstallations    int64 `json:"total_installations"`
+	TotalGames            int64 `json:"total_games"`
+	TotalDailyChallenges  int64 `json:"total_daily_challenges"`
+	TotalAcceptedAttempts int64 `json:"total_accepted_attempts"`
+	TotalFlaggedAttempts  int64 `json:"total_flagged_attempts"`
 }
 
 func (q *Queries) GetPlatformSummary(ctx context.Context) (GetPlatformSummaryRow, error) {
 	row := q.db.QueryRow(ctx, getPlatformSummary)
 	var i GetPlatformSummaryRow
 	err := row.Scan(
-		&i.TotalPlayers,
-		&i.TotalMiniGames,
+		&i.TotalInstallations,
+		&i.TotalGames,
 		&i.TotalDailyChallenges,
-		&i.TotalCompletedAttempts,
+		&i.TotalAcceptedAttempts,
+		&i.TotalFlaggedAttempts,
 	)
 	return i, err
+}
+
+const listAdminSettings = `-- name: ListAdminSettings :many
+SELECT key, value, description, updated_at
+FROM admin_settings
+ORDER BY key ASC
+`
+
+func (q *Queries) ListAdminSettings(ctx context.Context) ([]AdminSetting, error) {
+	rows, err := q.db.Query(ctx, listAdminSettings)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AdminSetting{}
+	for rows.Next() {
+		var i AdminSetting
+		if err := rows.Scan(
+			&i.Key,
+			&i.Value,
+			&i.Description,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

@@ -18,14 +18,14 @@ class ChallengesRepository {
 
   Future<DailyChallenge> fetchTodayChallenge() async {
     try {
-      final data = await _apiClient.get('/v1/challenges/today');
+      final data = await _apiClient.get('/api/v1/challenges/today');
       await _localStore.cacheJson(_cacheNamespace, 'today', jsonEncode(data));
       return DailyChallenge.fromJson(data);
     } catch (_) {
       final cached = await _localStore.readCachedJson(_cacheNamespace, 'today');
       if (cached != null) {
         final decoded = jsonDecode(cached) as Map<String, dynamic>;
-        return DailyChallenge.fromJson(decoded);
+        return DailyChallenge.fromJson(decoded, isFromCache: true);
       }
       rethrow;
     }
@@ -33,11 +33,12 @@ class ChallengesRepository {
 
   Future<List<MiniGame>> fetchGamesCatalog() async {
     try {
-      final data = await _apiClient.get('/v1/games');
+      final data = await _apiClient.get('/api/v1/games');
       await _localStore.cacheJson(_cacheNamespace, 'catalog', jsonEncode(data));
       return _parseCatalog(data);
     } catch (_) {
-      final cached = await _localStore.readCachedJson(_cacheNamespace, 'catalog');
+      final cached =
+          await _localStore.readCachedJson(_cacheNamespace, 'catalog');
       if (cached != null) {
         final decoded = jsonDecode(cached) as Map<String, dynamic>;
         return _parseCatalog(decoded);

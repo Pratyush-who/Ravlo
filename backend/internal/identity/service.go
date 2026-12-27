@@ -2,6 +2,10 @@ package identity
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,24 +18,30 @@ import (
 )
 
 var (
-	ErrInvalidInstallationID = errors.New("installation_id must be between 8 and 128 characters")
-	ErrInvalidPlatform       = errors.New("platform must be one of android, ios, web, or unknown")
-	ErrInvalidDisplayName    = errors.New("display_name must be between 1 and 40 characters when provided")
-	ErrPlayerNotFound        = errors.New("player not found")
+	ErrInvalidPlatform    = errors.New("platform must be one of android, ios, web, or unknown")
+	ErrInvalidDisplayName = errors.New("display_name must be between 1 and 40 characters when provided")
+	ErrInvalidToken       = errors.New("valid X-Installation-Token header is required")
+	ErrNotFound           = errors.New("installation not found")
 )
 
-// Player represents an anonymous installation identity with an optional display name.
-type Player struct {
-	ID             uuid.UUID `json:"id"`
-	InstallationID string    `json:"installation_id"`
-	DisplayName    *string   `json:"display_name"`
-	Platform       string    `json:"platform"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
-	LastSeenAt     time.Time `json:"last_seen_at"`
+// Installation represents an anonymous device/browser installation.
+type Installation struct {
+	ID          uuid.UUID `json:"id"`
+	DisplayName *string   `json:"display_name"`
+	Platform    string    `json:"platform"`
+	AppVersion  string    `json:"app_version"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	LastSeenAt  time.Time `json:"last_seen_at"`
 }
 
-// Service manages anonymous installation identities.
+// RegistrationResult returns the newly created installation and its plaintext token once.
+// Only the SHA-256 hash of the token is persisted in PostgreSQL.
+type RegistrationResult struct {
+	Installation      Installation `json:"installation"`
+	InstallationToken string       `json:"installation_token"`
+}
+
 type Service struct {
 	q *sqlcgen.Queries
 }
@@ -40,12 +50,7 @@ func NewService(q *sqlcgen.Queries) *Service {
 	return &Service{q: q}
 }
 
-func (s *Service) RegisterOrTouch(ctx context.Context, installationID, platform string) (Player, error) {
-	installationID = strings.TrimSpace(installationID)
-	if len(installationID) < 8 || len(installationID) > 128 {
-		return Player{}, ErrInvalidInstallationID
-	}
-
+func (s *Service) Register(ctx context.Context, platform, appVersion string, displayName *string) (RegistrationResult, error) {
 	platform = strings.ToLower(strings.TrimSpace(platform))
 	if platform == "" {
 		platform = "unknown"
@@ -53,77 +58,116 @@ func (s *Service) RegisterOrTouch(ctx context.Context, installationID, platform 
 	switch platform {
 	case "android", "ios", "web", "unknown":
 	default:
-		return Player{}, ErrInvalidPlatform
+		return RegistrationResult{}, ErrInvalidPlatform
 	}
 
-	row, err := s.q.UpsertPlayerByInstallationID(ctx, sqlcgen.UpsertPlayerByInstallationIDParams{
-		InstallationID: installationID,
-		Platform:       platform,
+	normalizedName, err := normalizeDisplayName(displayName)
+	if err != nil {
+		return RegistrationResult{}, err
+	}
+
+	rawToken, tokenHash, err := generateToken()
+	if err != nil {
+		return RegistrationResult{}, fmt.Errorf("generate installation token: %w", err)
+	}
+
+	row, err := s.q.CreateInstallation(ctx, sqlcgen.CreateInstallationParams{
+		TokenHash:   tokenHash,
+		DisplayName: normalizedName,
+		Platform:    platform,
+		AppVersion:  strings.TrimSpace(appVersion),
 	})
 	if err != nil {
-		return Player{}, fmt.Errorf("upsert player: %w", err)
+		return RegistrationResult{}, fmt.Errorf("create installation: %w", err)
 	}
 
-	return fromSQLC(row), nil
+	return RegistrationResult{
+		Installation:      fromSQLC(row),
+		InstallationToken: rawToken,
+	}, nil
 }
 
-func (s *Service) GetByInstallationID(ctx context.Context, installationID string) (Player, error) {
-	installationID = strings.TrimSpace(installationID)
-	if len(installationID) < 8 || len(installationID) > 128 {
-		return Player{}, ErrInvalidInstallationID
+func (s *Service) ResolveByToken(ctx context.Context, rawToken string) (Installation, error) {
+	rawToken = strings.TrimSpace(rawToken)
+	if len(rawToken) < 20 {
+		return Installation{}, ErrInvalidToken
 	}
 
-	row, err := s.q.GetPlayerByInstallationID(ctx, installationID)
+	hash := HashToken(rawToken)
+	row, err := s.q.GetInstallationByTokenHash(ctx, hash)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return Player{}, ErrPlayerNotFound
+			return Installation{}, ErrNotFound
 		}
-		return Player{}, fmt.Errorf("get player: %w", err)
+		return Installation{}, fmt.Errorf("get installation by token hash: %w", err)
 	}
 
+	_ = s.q.TouchInstallation(ctx, row.ID)
 	return fromSQLC(row), nil
 }
 
-func (s *Service) UpdateDisplayName(ctx context.Context, installationID string, displayName *string) (Player, error) {
-	installationID = strings.TrimSpace(installationID)
-	if len(installationID) < 8 || len(installationID) > 128 {
-		return Player{}, ErrInvalidInstallationID
+func (s *Service) UpdateDisplayName(ctx context.Context, installationID uuid.UUID, displayName *string) (Installation, error) {
+	normalizedName, err := normalizeDisplayName(displayName)
+	if err != nil {
+		return Installation{}, err
 	}
 
-	var normalized *string
-	if displayName != nil {
-		trimmed := strings.TrimSpace(*displayName)
-		if trimmed != "" {
-			length := utf8.RuneCountInString(trimmed)
-			if length < 1 || length > 40 {
-				return Player{}, ErrInvalidDisplayName
-			}
-			normalized = &trimmed
-		}
-	}
-
-	row, err := s.q.UpdatePlayerDisplayName(ctx, sqlcgen.UpdatePlayerDisplayNameParams{
-		InstallationID: installationID,
-		DisplayName:    normalized,
+	row, err := s.q.UpdateInstallationDisplayName(ctx, sqlcgen.UpdateInstallationDisplayNameParams{
+		ID:          installationID,
+		DisplayName: normalizedName,
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return Player{}, ErrPlayerNotFound
+			return Installation{}, ErrNotFound
 		}
-		return Player{}, fmt.Errorf("update display name: %w", err)
+		return Installation{}, fmt.Errorf("update display name: %w", err)
 	}
+
+	_ = s.q.SyncLeaderboardDisplayName(ctx, sqlcgen.SyncLeaderboardDisplayNameParams{
+		InstallationID:      installationID,
+		DisplayNameSnapshot: normalizedName,
+	})
 
 	return fromSQLC(row), nil
 }
 
-func fromSQLC(p sqlcgen.Player) Player {
-	return Player{
-		ID:             p.ID,
-		InstallationID: p.InstallationID,
-		DisplayName:    p.DisplayName,
-		Platform:       p.Platform,
-		CreatedAt:      p.CreatedAt,
-		UpdatedAt:      p.UpdatedAt,
-		LastSeenAt:     p.LastSeenAt,
+func HashToken(rawToken string) string {
+	sum := sha256.Sum256([]byte(rawToken))
+	return hex.EncodeToString(sum[:])
+}
+
+func generateToken() (raw string, hash string, err error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", "", err
+	}
+	raw = "dm_" + base64.RawURLEncoding.EncodeToString(buf)
+	return raw, HashToken(raw), nil
+}
+
+func normalizeDisplayName(raw *string) (*string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	trimmed := strings.TrimSpace(*raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	length := utf8.RuneCountInString(trimmed)
+	if length < 1 || length > 40 {
+		return nil, ErrInvalidDisplayName
+	}
+	return &trimmed, nil
+}
+
+func fromSQLC(i sqlcgen.Installation) Installation {
+	return Installation{
+		ID:          i.ID,
+		DisplayName: i.DisplayName,
+		Platform:    i.Platform,
+		AppVersion:  i.AppVersion,
+		CreatedAt:   i.CreatedAt.UTC(),
+		UpdatedAt:   i.UpdatedAt.UTC(),
+		LastSeenAt:  i.LastSeenAt.UTC(),
 	}
 }

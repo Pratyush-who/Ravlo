@@ -10,59 +10,36 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const countDailyLeaderboardPlayers = `-- name: CountDailyLeaderboardPlayers :one
-SELECT COUNT(DISTINCT ga.player_id)::int AS player_count
-FROM game_attempts ga
-INNER JOIN daily_challenges dc ON dc.id = ga.challenge_id
+const countDailyLeaderboardEntries = `-- name: CountDailyLeaderboardEntries :one
+SELECT COUNT(*)::int AS total_players
+FROM leaderboard_entries le
+INNER JOIN daily_challenges dc ON dc.id = le.daily_challenge_id
 WHERE dc.challenge_date = $1
-  AND ga.status = 'completed'
-  AND ga.is_valid = TRUE
 `
 
-func (q *Queries) CountDailyLeaderboardPlayers(ctx context.Context, challengeDate time.Time) (int32, error) {
-	row := q.db.QueryRow(ctx, countDailyLeaderboardPlayers, challengeDate)
-	var player_count int32
-	err := row.Scan(&player_count)
-	return player_count, err
+func (q *Queries) CountDailyLeaderboardEntries(ctx context.Context, challengeDate time.Time) (int32, error) {
+	row := q.db.QueryRow(ctx, countDailyLeaderboardEntries, challengeDate)
+	var total_players int32
+	err := row.Scan(&total_players)
+	return total_players, err
 }
 
 const getDailyLeaderboard = `-- name: GetDailyLeaderboard :many
-WITH best_attempts AS (
-    SELECT DISTINCT ON (ga.player_id)
-        ga.id AS attempt_id,
-        ga.player_id,
-        ga.attempt_number,
-        ga.total_score,
-        ga.total_duration_ms,
-        ga.completed_at
-    FROM game_attempts ga
-    INNER JOIN daily_challenges dc ON dc.id = ga.challenge_id
-    WHERE dc.challenge_date = $1
-      AND ga.status = 'completed'
-      AND ga.is_valid = TRUE
-    ORDER BY
-        ga.player_id,
-        ga.total_score DESC,
-        ga.total_duration_ms ASC,
-        ga.completed_at ASC
-)
 SELECT
-    ROW_NUMBER() OVER (
-        ORDER BY ba.total_score DESC, ba.total_duration_ms ASC, ba.completed_at ASC
-    )::int AS rank,
-    ba.player_id,
-    p.display_name,
-    ba.attempt_id,
-    ba.attempt_number,
-    ba.total_score,
-    ba.total_duration_ms,
-    ba.completed_at
-FROM best_attempts ba
-INNER JOIN players p ON p.id = ba.player_id
-ORDER BY ba.total_score DESC, ba.total_duration_ms ASC, ba.completed_at ASC
+    RANK() OVER (ORDER BY le.score DESC)::int AS rank,
+    le.installation_id,
+    COALESCE(NULLIF(btrim(i.display_name), ''), le.display_name_snapshot) AS display_name,
+    le.attempt_id,
+    le.score,
+    le.total_duration_ms,
+    le.achieved_at
+FROM leaderboard_entries le
+INNER JOIN daily_challenges dc ON dc.id = le.daily_challenge_id
+INNER JOIN installations i ON i.id = le.installation_id
+WHERE dc.challenge_date = $1
+ORDER BY le.score DESC, le.total_duration_ms ASC, le.achieved_at ASC
 LIMIT $2 OFFSET $3
 `
 
@@ -73,14 +50,13 @@ type GetDailyLeaderboardParams struct {
 }
 
 type GetDailyLeaderboardRow struct {
-	Rank            int32              `json:"rank"`
-	PlayerID        uuid.UUID          `json:"player_id"`
-	DisplayName     *string            `json:"display_name"`
-	AttemptID       uuid.UUID          `json:"attempt_id"`
-	AttemptNumber   int16              `json:"attempt_number"`
-	TotalScore      int16              `json:"total_score"`
-	TotalDurationMs int32              `json:"total_duration_ms"`
-	CompletedAt     pgtype.Timestamptz `json:"completed_at"`
+	Rank            int32     `json:"rank"`
+	InstallationID  uuid.UUID `json:"installation_id"`
+	DisplayName     *string   `json:"display_name"`
+	AttemptID       uuid.UUID `json:"attempt_id"`
+	Score           int16     `json:"score"`
+	TotalDurationMs int32     `json:"total_duration_ms"`
+	AchievedAt      time.Time `json:"achieved_at"`
 }
 
 func (q *Queries) GetDailyLeaderboard(ctx context.Context, arg GetDailyLeaderboardParams) ([]GetDailyLeaderboardRow, error) {
@@ -94,13 +70,12 @@ func (q *Queries) GetDailyLeaderboard(ctx context.Context, arg GetDailyLeaderboa
 		var i GetDailyLeaderboardRow
 		if err := rows.Scan(
 			&i.Rank,
-			&i.PlayerID,
+			&i.InstallationID,
 			&i.DisplayName,
 			&i.AttemptID,
-			&i.AttemptNumber,
-			&i.TotalScore,
+			&i.Score,
 			&i.TotalDurationMs,
-			&i.CompletedAt,
+			&i.AchievedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -110,4 +85,117 @@ func (q *Queries) GetDailyLeaderboard(ctx context.Context, arg GetDailyLeaderboa
 		return nil, err
 	}
 	return items, nil
+}
+
+const getInstallationDailyRank = `-- name: GetInstallationDailyRank :one
+WITH ranked AS (
+    SELECT
+        RANK() OVER (ORDER BY le.score DESC)::int AS rank,
+        le.installation_id,
+        COALESCE(NULLIF(btrim(i.display_name), ''), le.display_name_snapshot) AS display_name,
+        le.attempt_id,
+        le.score,
+        le.total_duration_ms,
+        le.achieved_at
+    FROM leaderboard_entries le
+    INNER JOIN daily_challenges dc ON dc.id = le.daily_challenge_id
+    INNER JOIN installations i ON i.id = le.installation_id
+    WHERE dc.challenge_date = $1
+)
+SELECT rank, installation_id, display_name, attempt_id, score, total_duration_ms, achieved_at
+FROM ranked
+WHERE installation_id = $2
+`
+
+type GetInstallationDailyRankParams struct {
+	ChallengeDate  time.Time `json:"challenge_date"`
+	InstallationID uuid.UUID `json:"installation_id"`
+}
+
+type GetInstallationDailyRankRow struct {
+	Rank            int32     `json:"rank"`
+	InstallationID  uuid.UUID `json:"installation_id"`
+	DisplayName     *string   `json:"display_name"`
+	AttemptID       uuid.UUID `json:"attempt_id"`
+	Score           int16     `json:"score"`
+	TotalDurationMs int32     `json:"total_duration_ms"`
+	AchievedAt      time.Time `json:"achieved_at"`
+}
+
+func (q *Queries) GetInstallationDailyRank(ctx context.Context, arg GetInstallationDailyRankParams) (GetInstallationDailyRankRow, error) {
+	row := q.db.QueryRow(ctx, getInstallationDailyRank, arg.ChallengeDate, arg.InstallationID)
+	var i GetInstallationDailyRankRow
+	err := row.Scan(
+		&i.Rank,
+		&i.InstallationID,
+		&i.DisplayName,
+		&i.AttemptID,
+		&i.Score,
+		&i.TotalDurationMs,
+		&i.AchievedAt,
+	)
+	return i, err
+}
+
+const syncLeaderboardDisplayName = `-- name: SyncLeaderboardDisplayName :exec
+UPDATE leaderboard_entries
+SET display_name_snapshot = $2, updated_at = NOW()
+WHERE installation_id = $1
+`
+
+type SyncLeaderboardDisplayNameParams struct {
+	InstallationID      uuid.UUID `json:"installation_id"`
+	DisplayNameSnapshot *string   `json:"display_name_snapshot"`
+}
+
+func (q *Queries) SyncLeaderboardDisplayName(ctx context.Context, arg SyncLeaderboardDisplayNameParams) error {
+	_, err := q.db.Exec(ctx, syncLeaderboardDisplayName, arg.InstallationID, arg.DisplayNameSnapshot)
+	return err
+}
+
+const upsertLeaderboardEntryIfBetter = `-- name: UpsertLeaderboardEntryIfBetter :exec
+INSERT INTO leaderboard_entries (
+    daily_challenge_id,
+    installation_id,
+    attempt_id,
+    display_name_snapshot,
+    score,
+    total_duration_ms,
+    achieved_at,
+    updated_at
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+ON CONFLICT (daily_challenge_id, installation_id) DO UPDATE
+SET
+    attempt_id = EXCLUDED.attempt_id,
+    display_name_snapshot = EXCLUDED.display_name_snapshot,
+    score = EXCLUDED.score,
+    total_duration_ms = EXCLUDED.total_duration_ms,
+    achieved_at = EXCLUDED.achieved_at,
+    updated_at = NOW()
+WHERE EXCLUDED.score > leaderboard_entries.score
+   OR (EXCLUDED.score = leaderboard_entries.score AND EXCLUDED.total_duration_ms < leaderboard_entries.total_duration_ms)
+`
+
+type UpsertLeaderboardEntryIfBetterParams struct {
+	DailyChallengeID    uuid.UUID `json:"daily_challenge_id"`
+	InstallationID      uuid.UUID `json:"installation_id"`
+	AttemptID           uuid.UUID `json:"attempt_id"`
+	DisplayNameSnapshot *string   `json:"display_name_snapshot"`
+	Score               int16     `json:"score"`
+	TotalDurationMs     int32     `json:"total_duration_ms"`
+	AchievedAt          time.Time `json:"achieved_at"`
+}
+
+func (q *Queries) UpsertLeaderboardEntryIfBetter(ctx context.Context, arg UpsertLeaderboardEntryIfBetterParams) error {
+	_, err := q.db.Exec(ctx, upsertLeaderboardEntryIfBetter,
+		arg.DailyChallengeID,
+		arg.InstallationID,
+		arg.AttemptID,
+		arg.DisplayNameSnapshot,
+		arg.Score,
+		arg.TotalDurationMs,
+		arg.AchievedAt,
+	)
+	return err
 }

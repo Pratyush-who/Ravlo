@@ -59,9 +59,9 @@ func main() {
 	identityHandler := identity.NewHandler(identitySvc)
 	challengesHandler := challenges.NewHandler(challengesSvc)
 	gameplayHandler := gameplay.NewHandler(gameplaySvc, identitySvc)
-	leaderboardHandler := leaderboard.NewHandler(leaderboardSvc)
+	leaderboardHandler := leaderboard.NewHandler(leaderboardSvc, identitySvc)
 	analyticsHandler := analytics.NewHandler(analyticsSvc, identitySvc)
-	adminHandler := admin.NewHandler(adminSvc, cfg.AdminAPIKey)
+	adminHandler := admin.NewHandler(adminSvc, challengesSvc, cfg.AdminAPIKey)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
@@ -78,15 +78,14 @@ func main() {
 		httpapi.WriteError(w, req, http.StatusMethodNotAllowed, "method_not_allowed", "HTTP method not allowed for this endpoint.")
 	})
 
-	// Health & readiness probes
-	r.Get("/healthz", func(w http.ResponseWriter, req *http.Request) {
+	healthHandler := func(w http.ResponseWriter, req *http.Request) {
 		httpapi.WriteJSON(w, req, http.StatusOK, map[string]any{
 			"status": "ok",
 			"env":    cfg.AppEnv,
+			"time":   time.Now().UTC(),
 		})
-	})
-
-	r.Get("/readyz", func(w http.ResponseWriter, req *http.Request) {
+	}
+	readyHandler := func(w http.ResponseWriter, req *http.Request) {
 		pingCtx, cancel := context.WithTimeout(req.Context(), cfg.DBHealthTimeout)
 		defer cancel()
 		if err := pool.Ping(pingCtx); err != nil {
@@ -97,30 +96,44 @@ func main() {
 			"status":   "ready",
 			"database": "ok",
 		})
-	})
+	}
 
-	r.Route("/v1", func(v1 chi.Router) {
-		// Anonymous installation identity
-		v1.Route("/identity", func(ir chi.Router) {
-			ir.Post("/register", identityHandler.Register)
+	// Root health probes for Docker / Render
+	r.Get("/healthz", healthHandler)
+	r.Get("/readyz", readyHandler)
+
+	// Versioned REST API under /api/v1
+	r.Route("/api/v1", func(v1 chi.Router) {
+		v1.Get("/health", healthHandler)
+		v1.Get("/ready", readyHandler)
+
+		// Anonymous installation identity (hashed token, no user login)
+		v1.Route("/installations", func(ir chi.Router) {
+			ir.Post("/", identityHandler.Register)
 			ir.Get("/me", identityHandler.GetMe)
 			ir.Patch("/me/display-name", identityHandler.UpdateDisplayName)
 		})
 
-		// Mini-game catalog & daily 5-game challenge
+		// Game definitions & daily challenges (UTC dates, 5 games, immutable once started)
 		v1.Get("/games", challengesHandler.ListGames)
-		v1.Get("/challenges/today", challengesHandler.GetToday)
-
-		// Gameplay attempts (max 3 per day, 20 pts/game, 100 pts max)
-		v1.Route("/attempts", func(ar chi.Router) {
-			ar.Get("/", gameplayHandler.ListAttempts)
-			ar.Post("/", gameplayHandler.StartAttempt)
-			ar.Put("/{attemptID}/results", gameplayHandler.SubmitResult)
-			ar.Post("/{attemptID}/complete", gameplayHandler.CompleteAttempt)
+		v1.Route("/challenges", func(cr chi.Router) {
+			cr.Get("/today", challengesHandler.GetToday)
+			cr.Get("/upcoming", challengesHandler.ListUpcoming)
+			cr.Get("/{date}", challengesHandler.GetByDate)
 		})
 
-		// Leaderboard (highest completed valid attempt per player)
-		v1.Get("/leaderboard/daily", leaderboardHandler.GetDaily)
+		// Attempts (max 3/day, transaction-safe, idempotent, offline UUID supported)
+		v1.Route("/attempts", func(ar chi.Router) {
+			ar.Post("/start", gameplayHandler.StartAttempt)
+			ar.Post("/submit", gameplayHandler.SubmitAttempt)
+			ar.Get("/history", gameplayHandler.ListHistory)
+		})
+
+		// Leaderboard (highest accepted completed attempt per installation, shared ranks)
+		v1.Route("/leaderboard", func(lr chi.Router) {
+			lr.Get("/daily", leaderboardHandler.GetDaily)
+			lr.Get("/daily/me", leaderboardHandler.GetMyRank)
+		})
 
 		// Analytics event ingestion
 		v1.Post("/analytics/events", analyticsHandler.Record)
@@ -129,6 +142,8 @@ func main() {
 		v1.Route("/admin", func(adm chi.Router) {
 			adm.Use(adminHandler.RequireAdminKey)
 			adm.Get("/summary", adminHandler.GetSummary)
+			adm.Post("/challenges/generate", adminHandler.GenerateUpcomingChallenges)
+			adm.Post("/challenges/{date}/publish", adminHandler.PublishChallenge)
 		})
 	})
 

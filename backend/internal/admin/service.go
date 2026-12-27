@@ -7,15 +7,14 @@ import (
 	"github.com/dailymind/backend/internal/database/sqlcgen"
 )
 
-// PlatformSummary contains high-level operational counters.
 type PlatformSummary struct {
-	TotalPlayers           int64 `json:"total_players"`
-	TotalMiniGames         int64 `json:"total_mini_games"`
-	TotalDailyChallenges   int64 `json:"total_daily_challenges"`
-	TotalCompletedAttempts int64 `json:"total_completed_attempts"`
+	TotalInstallations    int64 `json:"total_installations"`
+	TotalGames            int64 `json:"total_games"`
+	TotalDailyChallenges  int64 `json:"total_daily_challenges"`
+	TotalAcceptedAttempts int64 `json:"total_accepted_attempts"`
+	TotalFlaggedAttempts  int64 `json:"total_flagged_attempts"`
 }
 
-// Service provides operational visibility for Daily Mind.
 type Service struct {
 	q *sqlcgen.Queries
 }
@@ -30,9 +29,10 @@ func (s *Service) GetSummary(ctx context.Context) (PlatformSummary, error) {
 		return PlatformSummary{}, fmt.Errorf("get platform summary: %w", err)
 	}
 	return PlatformSummary{
-		TotalPlayers:           row.TotalPlayers,
-		TotalMiniGames:         row.TotalMiniGames,
-		TotalDailyChallenges:   row.TotalDailyChallenges,
-		TotalCompletedAttempts: row.TotalCompletedAttempts,
+		TotalInstallations:    row.TotalInstallations,
+		TotalGames:            row.TotalGames,
+		TotalDailyChallenges:  row.TotalDailyChallenges,
+		TotalAcceptedAttempts: row.TotalAcceptedAttempts,
+		TotalFlaggedAttempts:  row.TotalFlaggedAttempts,
 	}, nil
 }

@@ -17,11 +17,16 @@ class IdentityController extends AsyncNotifier<PlayerIdentity> {
   Future<PlayerIdentity> build() async {
     final repo = ref.watch(identityRepositoryProvider);
     final local = await repo.loadLocalIdentity();
-    ref.read(installationIdHolderProvider.notifier).setId(local.installationId);
+    ref
+        .read(installationTokenHolderProvider.notifier)
+        .setToken(local.installationToken);
 
-    // Best-effort sync with backend so the app still opens cleanly offline.
     try {
-      return await repo.registerRemote(local);
+      final remote = await repo.syncWithServer(local);
+      ref
+          .read(installationTokenHolderProvider.notifier)
+          .setToken(remote.installationToken);
+      return remote;
     } on AppException {
       return local;
     }
@@ -36,7 +41,11 @@ class IdentityController extends AsyncNotifier<PlayerIdentity> {
     state = const AsyncLoading();
     state = await AsyncValue.guard(() async {
       final repo = ref.read(identityRepositoryProvider);
-      return repo.registerRemote(current);
+      final remote = await repo.syncWithServer(current);
+      ref
+          .read(installationTokenHolderProvider.notifier)
+          .setToken(remote.installationToken);
+      return remote;
     });
   }
 

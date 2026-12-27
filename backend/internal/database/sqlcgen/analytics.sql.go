@@ -13,25 +13,25 @@ import (
 )
 
 const insertAnalyticsEvent = `-- name: InsertAnalyticsEvent :one
-INSERT INTO analytics_events (player_id, event_name, event_properties, platform, app_version, occurred_at)
+INSERT INTO analytics_events (installation_id, event_name, properties, platform, app_version, occurred_at)
 VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, player_id, event_name, event_properties, platform, app_version, occurred_at
+RETURNING id, installation_id, event_name, properties, platform, app_version, occurred_at, created_at
 `
 
 type InsertAnalyticsEventParams struct {
-	PlayerID        pgtype.UUID `json:"player_id"`
-	EventName       string      `json:"event_name"`
-	EventProperties []byte      `json:"event_properties"`
-	Platform        string      `json:"platform"`
-	AppVersion      string      `json:"app_version"`
-	OccurredAt      time.Time   `json:"occurred_at"`
+	InstallationID pgtype.UUID `json:"installation_id"`
+	EventName      string      `json:"event_name"`
+	Properties     []byte      `json:"properties"`
+	Platform       string      `json:"platform"`
+	AppVersion     string      `json:"app_version"`
+	OccurredAt     time.Time   `json:"occurred_at"`
 }
 
 func (q *Queries) InsertAnalyticsEvent(ctx context.Context, arg InsertAnalyticsEventParams) (AnalyticsEvent, error) {
 	row := q.db.QueryRow(ctx, insertAnalyticsEvent,
-		arg.PlayerID,
+		arg.InstallationID,
 		arg.EventName,
-		arg.EventProperties,
+		arg.Properties,
 		arg.Platform,
 		arg.AppVersion,
 		arg.OccurredAt,
@@ -39,12 +39,13 @@ func (q *Queries) InsertAnalyticsEvent(ctx context.Context, arg InsertAnalyticsE
 	var i AnalyticsEvent
 	err := row.Scan(
 		&i.ID,
-		&i.PlayerID,
+		&i.InstallationID,
 		&i.EventName,
-		&i.EventProperties,
+		&i.Properties,
 		&i.Platform,
 		&i.AppVersion,
 		&i.OccurredAt,
+		&i.CreatedAt,
 	)
 	return i, err
 }

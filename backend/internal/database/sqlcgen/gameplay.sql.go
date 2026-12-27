@@ -7,264 +7,540 @@ package sqlcgen
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const completeAttempt = `-- name: CompleteAttempt :one
-UPDATE game_attempts
-SET
-    status = 'completed',
-    total_score = $2,
-    total_duration_ms = $3,
-    is_valid = $4,
-    completed_at = NOW()
-WHERE id = $1
-RETURNING id, challenge_id, player_id, attempt_number, status, total_score, total_duration_ms, is_valid, started_at, completed_at
+const acquireAttemptLock = `-- name: AcquireAttemptLock :exec
+SELECT pg_advisory_xact_lock(hashtextextended($1::text || ':' || $2::text, 0))
 `
 
-type CompleteAttemptParams struct {
-	ID              uuid.UUID `json:"id"`
-	TotalScore      int16     `json:"total_score"`
-	TotalDurationMs int32     `json:"total_duration_ms"`
-	IsValid         bool      `json:"is_valid"`
+type AcquireAttemptLockParams struct {
+	Column1 string `json:"column_1"`
+	Column2 string `json:"column_2"`
 }
 
-func (q *Queries) CompleteAttempt(ctx context.Context, arg CompleteAttemptParams) (GameAttempt, error) {
-	row := q.db.QueryRow(ctx, completeAttempt,
-		arg.ID,
-		arg.TotalScore,
-		arg.TotalDurationMs,
-		arg.IsValid,
-	)
-	var i GameAttempt
-	err := row.Scan(
-		&i.ID,
-		&i.ChallengeID,
-		&i.PlayerID,
-		&i.AttemptNumber,
-		&i.Status,
-		&i.TotalScore,
-		&i.TotalDurationMs,
-		&i.IsValid,
-		&i.StartedAt,
-		&i.CompletedAt,
-	)
-	return i, err
+func (q *Queries) AcquireAttemptLock(ctx context.Context, arg AcquireAttemptLockParams) error {
+	_, err := q.db.Exec(ctx, acquireAttemptLock, arg.Column1, arg.Column2)
+	return err
 }
 
-const countPlayerAttemptsForChallenge = `-- name: CountPlayerAttemptsForChallenge :one
+const countAttemptsForChallenge = `-- name: CountAttemptsForChallenge :one
 SELECT COUNT(*)::int AS attempt_count
-FROM game_attempts
-WHERE challenge_id = $1 AND player_id = $2
+FROM attempts
+WHERE daily_challenge_id = $1 AND installation_id = $2
 `
 
-type CountPlayerAttemptsForChallengeParams struct {
-	ChallengeID uuid.UUID `json:"challenge_id"`
-	PlayerID    uuid.UUID `json:"player_id"`
+type CountAttemptsForChallengeParams struct {
+	DailyChallengeID uuid.UUID `json:"daily_challenge_id"`
+	InstallationID   uuid.UUID `json:"installation_id"`
 }
 
-func (q *Queries) CountPlayerAttemptsForChallenge(ctx context.Context, arg CountPlayerAttemptsForChallengeParams) (int32, error) {
-	row := q.db.QueryRow(ctx, countPlayerAttemptsForChallenge, arg.ChallengeID, arg.PlayerID)
+func (q *Queries) CountAttemptsForChallenge(ctx context.Context, arg CountAttemptsForChallengeParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countAttemptsForChallenge, arg.DailyChallengeID, arg.InstallationID)
 	var attempt_count int32
 	err := row.Scan(&attempt_count)
 	return attempt_count, err
 }
 
+const countCompletedAttemptsForChallenge = `-- name: CountCompletedAttemptsForChallenge :one
+SELECT COUNT(*)::int AS completed_count
+FROM attempts
+WHERE daily_challenge_id = $1 AND installation_id = $2 AND status IN ('completed', 'flagged')
+`
+
+type CountCompletedAttemptsForChallengeParams struct {
+	DailyChallengeID uuid.UUID `json:"daily_challenge_id"`
+	InstallationID   uuid.UUID `json:"installation_id"`
+}
+
+func (q *Queries) CountCompletedAttemptsForChallenge(ctx context.Context, arg CountCompletedAttemptsForChallengeParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countCompletedAttemptsForChallenge, arg.DailyChallengeID, arg.InstallationID)
+	var completed_count int32
+	err := row.Scan(&completed_count)
+	return completed_count, err
+}
+
 const createAttempt = `-- name: CreateAttempt :one
-INSERT INTO game_attempts (challenge_id, player_id, attempt_number, status, is_valid)
-VALUES ($1, $2, $3, 'in_progress', TRUE)
-RETURNING id, challenge_id, player_id, attempt_number, status, total_score, total_duration_ms, is_valid, started_at, completed_at
+INSERT INTO attempts (id, daily_challenge_id, installation_id, attempt_number, idempotency_key, status, validation_status, started_at)
+VALUES ($1, $2, $3, $4, $5, 'started', 'pending', $6)
+RETURNING id, daily_challenge_id, installation_id, attempt_number, idempotency_key, status, total_score, client_reported_score, total_duration_ms, validation_status, validation_flags, started_at, submitted_at, completed_at, created_at, updated_at
 `
 
 type CreateAttemptParams struct {
-	ChallengeID   uuid.UUID `json:"challenge_id"`
-	PlayerID      uuid.UUID `json:"player_id"`
-	AttemptNumber int16     `json:"attempt_number"`
+	ID               uuid.UUID `json:"id"`
+	DailyChallengeID uuid.UUID `json:"daily_challenge_id"`
+	InstallationID   uuid.UUID `json:"installation_id"`
+	AttemptNumber    int16     `json:"attempt_number"`
+	IdempotencyKey   string    `json:"idempotency_key"`
+	StartedAt        time.Time `json:"started_at"`
 }
 
-func (q *Queries) CreateAttempt(ctx context.Context, arg CreateAttemptParams) (GameAttempt, error) {
-	row := q.db.QueryRow(ctx, createAttempt, arg.ChallengeID, arg.PlayerID, arg.AttemptNumber)
-	var i GameAttempt
+func (q *Queries) CreateAttempt(ctx context.Context, arg CreateAttemptParams) (Attempt, error) {
+	row := q.db.QueryRow(ctx, createAttempt,
+		arg.ID,
+		arg.DailyChallengeID,
+		arg.InstallationID,
+		arg.AttemptNumber,
+		arg.IdempotencyKey,
+		arg.StartedAt,
+	)
+	var i Attempt
 	err := row.Scan(
 		&i.ID,
-		&i.ChallengeID,
-		&i.PlayerID,
+		&i.DailyChallengeID,
+		&i.InstallationID,
 		&i.AttemptNumber,
+		&i.IdempotencyKey,
 		&i.Status,
 		&i.TotalScore,
+		&i.ClientReportedScore,
 		&i.TotalDurationMs,
-		&i.IsValid,
+		&i.ValidationStatus,
+		&i.ValidationFlags,
 		&i.StartedAt,
+		&i.SubmittedAt,
 		&i.CompletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const finalizeAttempt = `-- name: FinalizeAttempt :one
+UPDATE attempts
+SET
+    status = $2,
+    total_score = $3,
+    client_reported_score = $4,
+    total_duration_ms = $5,
+    validation_status = $6,
+    validation_flags = $7,
+    submitted_at = NOW(),
+    completed_at = NOW(),
+    updated_at = NOW()
+WHERE id = $1
+RETURNING id, daily_challenge_id, installation_id, attempt_number, idempotency_key, status, total_score, client_reported_score, total_duration_ms, validation_status, validation_flags, started_at, submitted_at, completed_at, created_at, updated_at
+`
+
+type FinalizeAttemptParams struct {
+	ID                  uuid.UUID `json:"id"`
+	Status              string    `json:"status"`
+	TotalScore          int16     `json:"total_score"`
+	ClientReportedScore *int16    `json:"client_reported_score"`
+	TotalDurationMs     int32     `json:"total_duration_ms"`
+	ValidationStatus    string    `json:"validation_status"`
+	ValidationFlags     []byte    `json:"validation_flags"`
+}
+
+func (q *Queries) FinalizeAttempt(ctx context.Context, arg FinalizeAttemptParams) (Attempt, error) {
+	row := q.db.QueryRow(ctx, finalizeAttempt,
+		arg.ID,
+		arg.Status,
+		arg.TotalScore,
+		arg.ClientReportedScore,
+		arg.TotalDurationMs,
+		arg.ValidationStatus,
+		arg.ValidationFlags,
+	)
+	var i Attempt
+	err := row.Scan(
+		&i.ID,
+		&i.DailyChallengeID,
+		&i.InstallationID,
+		&i.AttemptNumber,
+		&i.IdempotencyKey,
+		&i.Status,
+		&i.TotalScore,
+		&i.ClientReportedScore,
+		&i.TotalDurationMs,
+		&i.ValidationStatus,
+		&i.ValidationFlags,
+		&i.StartedAt,
+		&i.SubmittedAt,
+		&i.CompletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const getAttemptByID = `-- name: GetAttemptByID :one
-SELECT id, challenge_id, player_id, attempt_number, status, total_score, total_duration_ms, is_valid, started_at, completed_at
-FROM game_attempts
+SELECT id, daily_challenge_id, installation_id, attempt_number, idempotency_key, status, total_score, client_reported_score, total_duration_ms, validation_status, validation_flags, started_at, submitted_at, completed_at, created_at, updated_at
+FROM attempts
 WHERE id = $1
 `
 
-func (q *Queries) GetAttemptByID(ctx context.Context, id uuid.UUID) (GameAttempt, error) {
+func (q *Queries) GetAttemptByID(ctx context.Context, id uuid.UUID) (Attempt, error) {
 	row := q.db.QueryRow(ctx, getAttemptByID, id)
-	var i GameAttempt
+	var i Attempt
 	err := row.Scan(
 		&i.ID,
-		&i.ChallengeID,
-		&i.PlayerID,
+		&i.DailyChallengeID,
+		&i.InstallationID,
 		&i.AttemptNumber,
+		&i.IdempotencyKey,
 		&i.Status,
 		&i.TotalScore,
+		&i.ClientReportedScore,
 		&i.TotalDurationMs,
-		&i.IsValid,
+		&i.ValidationStatus,
+		&i.ValidationFlags,
 		&i.StartedAt,
+		&i.SubmittedAt,
 		&i.CompletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
-const isGameInChallenge = `-- name: IsGameInChallenge :one
-SELECT EXISTS (
-    SELECT 1
-    FROM daily_challenge_games
-    WHERE challenge_id = $1 AND game_id = $2
-) AS exists
+const getAttemptByIdempotencyKey = `-- name: GetAttemptByIdempotencyKey :one
+SELECT id, daily_challenge_id, installation_id, attempt_number, idempotency_key, status, total_score, client_reported_score, total_duration_ms, validation_status, validation_flags, started_at, submitted_at, completed_at, created_at, updated_at
+FROM attempts
+WHERE installation_id = $1 AND idempotency_key = $2
 `
 
-type IsGameInChallengeParams struct {
-	ChallengeID uuid.UUID `json:"challenge_id"`
-	GameID      string    `json:"game_id"`
+type GetAttemptByIdempotencyKeyParams struct {
+	InstallationID uuid.UUID `json:"installation_id"`
+	IdempotencyKey string    `json:"idempotency_key"`
 }
 
-func (q *Queries) IsGameInChallenge(ctx context.Context, arg IsGameInChallengeParams) (bool, error) {
-	row := q.db.QueryRow(ctx, isGameInChallenge, arg.ChallengeID, arg.GameID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+func (q *Queries) GetAttemptByIdempotencyKey(ctx context.Context, arg GetAttemptByIdempotencyKeyParams) (Attempt, error) {
+	row := q.db.QueryRow(ctx, getAttemptByIdempotencyKey, arg.InstallationID, arg.IdempotencyKey)
+	var i Attempt
+	err := row.Scan(
+		&i.ID,
+		&i.DailyChallengeID,
+		&i.InstallationID,
+		&i.AttemptNumber,
+		&i.IdempotencyKey,
+		&i.Status,
+		&i.TotalScore,
+		&i.ClientReportedScore,
+		&i.TotalDurationMs,
+		&i.ValidationStatus,
+		&i.ValidationFlags,
+		&i.StartedAt,
+		&i.SubmittedAt,
+		&i.CompletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
-const listGameResultsForAttempt = `-- name: ListGameResultsForAttempt :many
-SELECT id, attempt_id, game_id, score, duration_ms, is_valid, metadata, submitted_at
-FROM game_results
-WHERE attempt_id = $1
-ORDER BY submitted_at ASC
+const insertGameResult = `-- name: InsertGameResult :one
+INSERT INTO game_results (
+    attempt_id, daily_challenge_id, game_id, position,
+    score, computed_score, client_score, duration_ms,
+    is_valid, validation_flags, evidence
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+ON CONFLICT (attempt_id, game_id) DO NOTHING
+RETURNING id, attempt_id, daily_challenge_id, game_id, position, score, computed_score, client_score, duration_ms, is_valid, validation_flags, evidence, created_at
 `
 
-func (q *Queries) ListGameResultsForAttempt(ctx context.Context, attemptID uuid.UUID) ([]GameResult, error) {
-	rows, err := q.db.Query(ctx, listGameResultsForAttempt, attemptID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []GameResult{}
-	for rows.Next() {
-		var i GameResult
-		if err := rows.Scan(
-			&i.ID,
-			&i.AttemptID,
-			&i.GameID,
-			&i.Score,
-			&i.DurationMs,
-			&i.IsValid,
-			&i.Metadata,
-			&i.SubmittedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+type InsertGameResultParams struct {
+	AttemptID        uuid.UUID `json:"attempt_id"`
+	DailyChallengeID uuid.UUID `json:"daily_challenge_id"`
+	GameID           uuid.UUID `json:"game_id"`
+	Position         int16     `json:"position"`
+	Score            int16     `json:"score"`
+	ComputedScore    int16     `json:"computed_score"`
+	ClientScore      *int16    `json:"client_score"`
+	DurationMs       int32     `json:"duration_ms"`
+	IsValid          bool      `json:"is_valid"`
+	ValidationFlags  []byte    `json:"validation_flags"`
+	Evidence         []byte    `json:"evidence"`
 }
 
-const listPlayerAttemptsForChallenge = `-- name: ListPlayerAttemptsForChallenge :many
-SELECT id, challenge_id, player_id, attempt_number, status, total_score, total_duration_ms, is_valid, started_at, completed_at
-FROM game_attempts
-WHERE challenge_id = $1 AND player_id = $2
-ORDER BY attempt_number ASC
-`
-
-type ListPlayerAttemptsForChallengeParams struct {
-	ChallengeID uuid.UUID `json:"challenge_id"`
-	PlayerID    uuid.UUID `json:"player_id"`
-}
-
-func (q *Queries) ListPlayerAttemptsForChallenge(ctx context.Context, arg ListPlayerAttemptsForChallengeParams) ([]GameAttempt, error) {
-	rows, err := q.db.Query(ctx, listPlayerAttemptsForChallenge, arg.ChallengeID, arg.PlayerID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []GameAttempt{}
-	for rows.Next() {
-		var i GameAttempt
-		if err := rows.Scan(
-			&i.ID,
-			&i.ChallengeID,
-			&i.PlayerID,
-			&i.AttemptNumber,
-			&i.Status,
-			&i.TotalScore,
-			&i.TotalDurationMs,
-			&i.IsValid,
-			&i.StartedAt,
-			&i.CompletedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const upsertGameResult = `-- name: UpsertGameResult :one
-INSERT INTO game_results (attempt_id, game_id, score, duration_ms, is_valid, metadata)
-VALUES ($1, $2, $3, $4, $5, $6)
-ON CONFLICT (attempt_id, game_id) DO UPDATE
-SET
-    score = EXCLUDED.score,
-    duration_ms = EXCLUDED.duration_ms,
-    is_valid = EXCLUDED.is_valid,
-    metadata = EXCLUDED.metadata,
-    submitted_at = NOW()
-RETURNING id, attempt_id, game_id, score, duration_ms, is_valid, metadata, submitted_at
-`
-
-type UpsertGameResultParams struct {
-	AttemptID  uuid.UUID `json:"attempt_id"`
-	GameID     string    `json:"game_id"`
-	Score      int16     `json:"score"`
-	DurationMs int32     `json:"duration_ms"`
-	IsValid    bool      `json:"is_valid"`
-	Metadata   []byte    `json:"metadata"`
-}
-
-func (q *Queries) UpsertGameResult(ctx context.Context, arg UpsertGameResultParams) (GameResult, error) {
-	row := q.db.QueryRow(ctx, upsertGameResult,
+func (q *Queries) InsertGameResult(ctx context.Context, arg InsertGameResultParams) (GameResult, error) {
+	row := q.db.QueryRow(ctx, insertGameResult,
 		arg.AttemptID,
+		arg.DailyChallengeID,
 		arg.GameID,
+		arg.Position,
 		arg.Score,
+		arg.ComputedScore,
+		arg.ClientScore,
 		arg.DurationMs,
 		arg.IsValid,
-		arg.Metadata,
+		arg.ValidationFlags,
+		arg.Evidence,
 	)
 	var i GameResult
 	err := row.Scan(
 		&i.ID,
 		&i.AttemptID,
+		&i.DailyChallengeID,
 		&i.GameID,
+		&i.Position,
 		&i.Score,
+		&i.ComputedScore,
+		&i.ClientScore,
 		&i.DurationMs,
 		&i.IsValid,
-		&i.Metadata,
-		&i.SubmittedAt,
+		&i.ValidationFlags,
+		&i.Evidence,
+		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const listAttemptHistory = `-- name: ListAttemptHistory :many
+SELECT
+    a.id,
+    a.daily_challenge_id,
+    dc.challenge_date,
+    a.installation_id,
+    a.attempt_number,
+    a.idempotency_key,
+    a.status,
+    a.total_score,
+    a.client_reported_score,
+    a.total_duration_ms,
+    a.validation_status,
+    a.validation_flags,
+    a.started_at,
+    a.submitted_at,
+    a.completed_at,
+    a.created_at,
+    a.updated_at
+FROM attempts a
+INNER JOIN daily_challenges dc ON dc.id = a.daily_challenge_id
+WHERE a.installation_id = $1
+ORDER BY dc.challenge_date DESC, a.attempt_number DESC
+LIMIT $2 OFFSET $3
+`
+
+type ListAttemptHistoryParams struct {
+	InstallationID uuid.UUID `json:"installation_id"`
+	Limit          int32     `json:"limit"`
+	Offset         int32     `json:"offset"`
+}
+
+type ListAttemptHistoryRow struct {
+	ID                  uuid.UUID          `json:"id"`
+	DailyChallengeID    uuid.UUID          `json:"daily_challenge_id"`
+	ChallengeDate       time.Time          `json:"challenge_date"`
+	InstallationID      uuid.UUID          `json:"installation_id"`
+	AttemptNumber       int16              `json:"attempt_number"`
+	IdempotencyKey      string             `json:"idempotency_key"`
+	Status              string             `json:"status"`
+	TotalScore          int16              `json:"total_score"`
+	ClientReportedScore *int16             `json:"client_reported_score"`
+	TotalDurationMs     int32              `json:"total_duration_ms"`
+	ValidationStatus    string             `json:"validation_status"`
+	ValidationFlags     []byte             `json:"validation_flags"`
+	StartedAt           time.Time          `json:"started_at"`
+	SubmittedAt         pgtype.Timestamptz `json:"submitted_at"`
+	CompletedAt         pgtype.Timestamptz `json:"completed_at"`
+	CreatedAt           time.Time          `json:"created_at"`
+	UpdatedAt           time.Time          `json:"updated_at"`
+}
+
+func (q *Queries) ListAttemptHistory(ctx context.Context, arg ListAttemptHistoryParams) ([]ListAttemptHistoryRow, error) {
+	rows, err := q.db.Query(ctx, listAttemptHistory, arg.InstallationID, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAttemptHistoryRow{}
+	for rows.Next() {
+		var i ListAttemptHistoryRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DailyChallengeID,
+			&i.ChallengeDate,
+			&i.InstallationID,
+			&i.AttemptNumber,
+			&i.IdempotencyKey,
+			&i.Status,
+			&i.TotalScore,
+			&i.ClientReportedScore,
+			&i.TotalDurationMs,
+			&i.ValidationStatus,
+			&i.ValidationFlags,
+			&i.StartedAt,
+			&i.SubmittedAt,
+			&i.CompletedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAttemptsForInstallationDate = `-- name: ListAttemptsForInstallationDate :many
+SELECT
+    a.id,
+    a.daily_challenge_id,
+    dc.challenge_date,
+    a.installation_id,
+    a.attempt_number,
+    a.idempotency_key,
+    a.status,
+    a.total_score,
+    a.client_reported_score,
+    a.total_duration_ms,
+    a.validation_status,
+    a.validation_flags,
+    a.started_at,
+    a.submitted_at,
+    a.completed_at,
+    a.created_at,
+    a.updated_at
+FROM attempts a
+INNER JOIN daily_challenges dc ON dc.id = a.daily_challenge_id
+WHERE a.installation_id = $1 AND dc.challenge_date = $2
+ORDER BY a.attempt_number ASC
+`
+
+type ListAttemptsForInstallationDateParams struct {
+	InstallationID uuid.UUID `json:"installation_id"`
+	ChallengeDate  time.Time `json:"challenge_date"`
+}
+
+type ListAttemptsForInstallationDateRow struct {
+	ID                  uuid.UUID          `json:"id"`
+	DailyChallengeID    uuid.UUID          `json:"daily_challenge_id"`
+	ChallengeDate       time.Time          `json:"challenge_date"`
+	InstallationID      uuid.UUID          `json:"installation_id"`
+	AttemptNumber       int16              `json:"attempt_number"`
+	IdempotencyKey      string             `json:"idempotency_key"`
+	Status              string             `json:"status"`
+	TotalScore          int16              `json:"total_score"`
+	ClientReportedScore *int16             `json:"client_reported_score"`
+	TotalDurationMs     int32              `json:"total_duration_ms"`
+	ValidationStatus    string             `json:"validation_status"`
+	ValidationFlags     []byte             `json:"validation_flags"`
+	StartedAt           time.Time          `json:"started_at"`
+	SubmittedAt         pgtype.Timestamptz `json:"submitted_at"`
+	CompletedAt         pgtype.Timestamptz `json:"completed_at"`
+	CreatedAt           time.Time          `json:"created_at"`
+	UpdatedAt           time.Time          `json:"updated_at"`
+}
+
+func (q *Queries) ListAttemptsForInstallationDate(ctx context.Context, arg ListAttemptsForInstallationDateParams) ([]ListAttemptsForInstallationDateRow, error) {
+	rows, err := q.db.Query(ctx, listAttemptsForInstallationDate, arg.InstallationID, arg.ChallengeDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAttemptsForInstallationDateRow{}
+	for rows.Next() {
+		var i ListAttemptsForInstallationDateRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DailyChallengeID,
+			&i.ChallengeDate,
+			&i.InstallationID,
+			&i.AttemptNumber,
+			&i.IdempotencyKey,
+			&i.Status,
+			&i.TotalScore,
+			&i.ClientReportedScore,
+			&i.TotalDurationMs,
+			&i.ValidationStatus,
+			&i.ValidationFlags,
+			&i.StartedAt,
+			&i.SubmittedAt,
+			&i.CompletedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGameResultsForAttempt = `-- name: ListGameResultsForAttempt :many
+SELECT
+    gr.id,
+    gr.attempt_id,
+    gr.daily_challenge_id,
+    gr.game_id,
+    gr.position,
+    gr.score,
+    gr.computed_score,
+    gr.client_score,
+    gr.duration_ms,
+    gr.is_valid,
+    gr.validation_flags,
+    gr.evidence,
+    gr.created_at,
+    g.slug AS game_slug,
+    g.name AS game_name
+FROM game_results gr
+INNER JOIN games g ON g.id = gr.game_id
+WHERE gr.attempt_id = $1
+ORDER BY gr.position ASC
+`
+
+type ListGameResultsForAttemptRow struct {
+	ID               uuid.UUID `json:"id"`
+	AttemptID        uuid.UUID `json:"attempt_id"`
+	DailyChallengeID uuid.UUID `json:"daily_challenge_id"`
+	GameID           uuid.UUID `json:"game_id"`
+	Position         int16     `json:"position"`
+	Score            int16     `json:"score"`
+	ComputedScore    int16     `json:"computed_score"`
+	ClientScore      *int16    `json:"client_score"`
+	DurationMs       int32     `json:"duration_ms"`
+	IsValid          bool      `json:"is_valid"`
+	ValidationFlags  []byte    `json:"validation_flags"`
+	Evidence         []byte    `json:"evidence"`
+	CreatedAt        time.Time `json:"created_at"`
+	GameSlug         string    `json:"game_slug"`
+	GameName         string    `json:"game_name"`
+}
+
+func (q *Queries) ListGameResultsForAttempt(ctx context.Context, attemptID uuid.UUID) ([]ListGameResultsForAttemptRow, error) {
+	rows, err := q.db.Query(ctx, listGameResultsForAttempt, attemptID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListGameResultsForAttemptRow{}
+	for rows.Next() {
+		var i ListGameResultsForAttemptRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AttemptID,
+			&i.DailyChallengeID,
+			&i.GameID,
+			&i.Position,
+			&i.Score,
+			&i.ComputedScore,
+			&i.ClientScore,
+			&i.DurationMs,
+			&i.IsValid,
+			&i.ValidationFlags,
+			&i.Evidence,
+			&i.CreatedAt,
+			&i.GameSlug,
+			&i.GameName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

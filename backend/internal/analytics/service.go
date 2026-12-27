@@ -15,17 +15,15 @@ import (
 
 var ErrInvalidEventName = errors.New("event_name is required and must be <= 100 characters")
 
-// EventInput represents a client-submitted analytics event.
 type EventInput struct {
-	PlayerID   *uuid.UUID
-	EventName  string
-	Properties json.RawMessage
-	Platform   string
-	AppVersion string
-	OccurredAt time.Time
+	InstallationID *uuid.UUID
+	EventName      string
+	Properties     json.RawMessage
+	Platform       string
+	AppVersion     string
+	OccurredAt     time.Time
 }
 
-// Service persists product and gameplay analytics events.
 type Service struct {
 	q *sqlcgen.Queries
 }
@@ -55,18 +53,18 @@ func (s *Service) Record(ctx context.Context, input EventInput) (uuid.UUID, erro
 		occurredAt = time.Now().UTC()
 	}
 
-	var playerID pgtype.UUID
-	if input.PlayerID != nil {
-		playerID = pgtype.UUID{Bytes: *input.PlayerID, Valid: true}
+	var instID pgtype.UUID
+	if input.InstallationID != nil {
+		instID = pgtype.UUID{Bytes: *input.InstallationID, Valid: true}
 	}
 
 	row, err := s.q.InsertAnalyticsEvent(ctx, sqlcgen.InsertAnalyticsEventParams{
-		PlayerID:        playerID,
-		EventName:       name,
-		EventProperties: props,
-		Platform:        platform,
-		AppVersion:      strings.TrimSpace(input.AppVersion),
-		OccurredAt:      occurredAt,
+		InstallationID: instID,
+		EventName:      name,
+		Properties:     props,
+		Platform:       platform,
+		AppVersion:     strings.TrimSpace(input.AppVersion),
+		OccurredAt:     occurredAt.UTC(),
 	})
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("insert analytics event: %w", err)

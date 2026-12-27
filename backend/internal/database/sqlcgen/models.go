@@ -11,74 +11,117 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AdminSetting struct {
+	Key         string    `json:"key"`
+	Value       []byte    `json:"value"`
+	Description string    `json:"description"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
 type AnalyticsEvent struct {
-	ID              uuid.UUID   `json:"id"`
-	PlayerID        pgtype.UUID `json:"player_id"`
-	EventName       string      `json:"event_name"`
-	EventProperties []byte      `json:"event_properties"`
-	Platform        string      `json:"platform"`
-	AppVersion      string      `json:"app_version"`
-	OccurredAt      time.Time   `json:"occurred_at"`
+	ID             uuid.UUID   `json:"id"`
+	InstallationID pgtype.UUID `json:"installation_id"`
+	EventName      string      `json:"event_name"`
+	Properties     []byte      `json:"properties"`
+	Platform       string      `json:"platform"`
+	AppVersion     string      `json:"app_version"`
+	OccurredAt     time.Time   `json:"occurred_at"`
+	CreatedAt      time.Time   `json:"created_at"`
+}
+
+type Attempt struct {
+	ID                  uuid.UUID          `json:"id"`
+	DailyChallengeID    uuid.UUID          `json:"daily_challenge_id"`
+	InstallationID      uuid.UUID          `json:"installation_id"`
+	AttemptNumber       int16              `json:"attempt_number"`
+	IdempotencyKey      string             `json:"idempotency_key"`
+	Status              string             `json:"status"`
+	TotalScore          int16              `json:"total_score"`
+	ClientReportedScore *int16             `json:"client_reported_score"`
+	TotalDurationMs     int32              `json:"total_duration_ms"`
+	ValidationStatus    string             `json:"validation_status"`
+	ValidationFlags     []byte             `json:"validation_flags"`
+	StartedAt           time.Time          `json:"started_at"`
+	SubmittedAt         pgtype.Timestamptz `json:"submitted_at"`
+	CompletedAt         pgtype.Timestamptz `json:"completed_at"`
+	CreatedAt           time.Time          `json:"created_at"`
+	UpdatedAt           time.Time          `json:"updated_at"`
 }
 
 type DailyChallenge struct {
-	ID            uuid.UUID `json:"id"`
-	ChallengeDate time.Time `json:"challenge_date"`
-	TotalMaxScore int16     `json:"total_max_score"`
-	MaxAttempts   int16     `json:"max_attempts"`
-	SelectionSeed string    `json:"selection_seed"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID            uuid.UUID          `json:"id"`
+	ChallengeDate time.Time          `json:"challenge_date"`
+	Status        string             `json:"status"`
+	ConfigVersion int32              `json:"config_version"`
+	ChallengeSeed string             `json:"challenge_seed"`
+	TotalMaxScore int16              `json:"total_max_score"`
+	MaxAttempts   int16              `json:"max_attempts"`
+	PublishedAt   pgtype.Timestamptz `json:"published_at"`
+	LockedAt      pgtype.Timestamptz `json:"locked_at"`
+	CreatedAt     time.Time          `json:"created_at"`
+	UpdatedAt     time.Time          `json:"updated_at"`
 }
 
 type DailyChallengeGame struct {
-	ChallengeID uuid.UUID `json:"challenge_id"`
-	GameID      string    `json:"game_id"`
-	SlotOrder   int16     `json:"slot_order"`
-	ConfigJson  []byte    `json:"config_json"`
+	ID               uuid.UUID `json:"id"`
+	DailyChallengeID uuid.UUID `json:"daily_challenge_id"`
+	GameID           uuid.UUID `json:"game_id"`
+	Position         int16     `json:"position"`
+	GameSeed         string    `json:"game_seed"`
+	ConfigVersion    int32     `json:"config_version"`
+	Config           []byte    `json:"config"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
-type GameAttempt struct {
-	ID              uuid.UUID          `json:"id"`
-	ChallengeID     uuid.UUID          `json:"challenge_id"`
-	PlayerID        uuid.UUID          `json:"player_id"`
-	AttemptNumber   int16              `json:"attempt_number"`
-	Status          string             `json:"status"`
-	TotalScore      int16              `json:"total_score"`
-	TotalDurationMs int32              `json:"total_duration_ms"`
-	IsValid         bool               `json:"is_valid"`
-	StartedAt       time.Time          `json:"started_at"`
-	CompletedAt     pgtype.Timestamptz `json:"completed_at"`
-}
-
-type GameResult struct {
-	ID          uuid.UUID `json:"id"`
-	AttemptID   uuid.UUID `json:"attempt_id"`
-	GameID      string    `json:"game_id"`
-	Score       int16     `json:"score"`
-	DurationMs  int32     `json:"duration_ms"`
-	IsValid     bool      `json:"is_valid"`
-	Metadata    []byte    `json:"metadata"`
-	SubmittedAt time.Time `json:"submitted_at"`
-}
-
-type MiniGame struct {
-	ID            string    `json:"id"`
+type Game struct {
+	ID            uuid.UUID `json:"id"`
+	Slug          string    `json:"slug"`
 	Name          string    `json:"name"`
 	Category      string    `json:"category"`
 	Description   string    `json:"description"`
 	MaxScore      int16     `json:"max_score"`
-	IsImplemented bool      `json:"is_implemented"`
+	ConfigVersion int32     `json:"config_version"`
+	DefaultConfig []byte    `json:"default_config"`
 	IsActive      bool      `json:"is_active"`
 	SortOrder     int16     `json:"sort_order"`
 	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
-type Player struct {
-	ID             uuid.UUID `json:"id"`
-	InstallationID string    `json:"installation_id"`
-	DisplayName    *string   `json:"display_name"`
-	Platform       string    `json:"platform"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
-	LastSeenAt     time.Time `json:"last_seen_at"`
+type GameResult struct {
+	ID               uuid.UUID `json:"id"`
+	AttemptID        uuid.UUID `json:"attempt_id"`
+	DailyChallengeID uuid.UUID `json:"daily_challenge_id"`
+	GameID           uuid.UUID `json:"game_id"`
+	Position         int16     `json:"position"`
+	Score            int16     `json:"score"`
+	ComputedScore    int16     `json:"computed_score"`
+	ClientScore      *int16    `json:"client_score"`
+	DurationMs       int32     `json:"duration_ms"`
+	IsValid          bool      `json:"is_valid"`
+	ValidationFlags  []byte    `json:"validation_flags"`
+	Evidence         []byte    `json:"evidence"`
+	CreatedAt        time.Time `json:"created_at"`
+}
+
+type Installation struct {
+	ID          uuid.UUID `json:"id"`
+	TokenHash   string    `json:"token_hash"`
+	DisplayName *string   `json:"display_name"`
+	Platform    string    `json:"platform"`
+	AppVersion  string    `json:"app_version"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	LastSeenAt  time.Time `json:"last_seen_at"`
+}
+
+type LeaderboardEntry struct {
+	DailyChallengeID    uuid.UUID `json:"daily_challenge_id"`
+	InstallationID      uuid.UUID `json:"installation_id"`
+	AttemptID           uuid.UUID `json:"attempt_id"`
+	DisplayNameSnapshot *string   `json:"display_name_snapshot"`
+	Score               int16     `json:"score"`
+	TotalDurationMs     int32     `json:"total_duration_ms"`
+	AchievedAt          time.Time `json:"achieved_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
 }

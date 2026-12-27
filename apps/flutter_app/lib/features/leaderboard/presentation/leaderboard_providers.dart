@@ -10,3 +10,13 @@ final leaderboardRepositoryProvider = Provider<LeaderboardRepository>((ref) {
 final dailyLeaderboardProvider = FutureProvider<LeaderboardPage>((ref) async {
   return ref.watch(leaderboardRepositoryProvider).fetchDailyLeaderboard();
 });
+
+final myDailyRankProvider = FutureProvider<MyRankSummary?>((ref) async {
+  final token = ref.watch(installationTokenHolderProvider);
+  if (token == null || token.isEmpty) return null;
+  try {
+    return await ref.watch(leaderboardRepositoryProvider).fetchMyRank();
+  } catch (_) {
+    return null;
+  }
+});

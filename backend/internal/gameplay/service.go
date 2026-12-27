@@ -5,54 +5,80 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/dailymind/backend/internal/challenges"
 	"github.com/dailymind/backend/internal/database/sqlcgen"
+	"github.com/dailymind/backend/internal/identity"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var (
-	ErrAttemptLimitReached = errors.New("maximum of 3 daily attempts reached")
-	ErrAttemptNotFound     = errors.New("attempt not found")
-	ErrAttemptForbidden    = errors.New("attempt does not belong to this installation")
-	ErrAttemptClosed       = errors.New("attempt is no longer in progress")
-	ErrGameNotInChallenge  = errors.New("game is not part of this daily challenge")
-	ErrInvalidScore        = errors.New("game score must be between 0 and 20")
-	ErrInvalidDuration     = errors.New("duration_ms must be >= 0")
-	ErrIncompleteAttempt   = errors.New("all 5 daily games must be submitted before completing an attempt")
+	ErrAttemptLimitReached  = errors.New("maximum of 3 attempts reached for this daily challenge")
+	ErrAttemptConflict      = errors.New("attempt identifier already belongs to another installation or challenge")
+	ErrInvalidIdempotency   = errors.New("idempotency_key is required and must be <= 128 characters")
+	ErrInvalidResultCount   = errors.New("submitted attempt must contain exactly 5 distinct game results")
+	ErrGameNotInChallenge   = errors.New("game_id is not part of this daily challenge")
+	ErrDuplicateGameResult  = errors.New("duplicate game_id in submission")
+	ErrInvalidDuration      = errors.New("duration_ms must be >= 0")
+	ErrChallengeNotPlayable = errors.New("challenge is not open for gameplay")
 )
 
-// Attempt represents one of a player's up to 3 daily challenge attempts.
-type Attempt struct {
-	ID              uuid.UUID    `json:"id"`
-	ChallengeID     uuid.UUID    `json:"challenge_id"`
-	PlayerID        uuid.UUID    `json:"player_id"`
-	AttemptNumber   int16        `json:"attempt_number"`
-	Status          string       `json:"status"`
-	TotalScore      int16        `json:"total_score"`
-	TotalDurationMs int32        `json:"total_duration_ms"`
-	IsValid         bool         `json:"is_valid"`
-	StartedAt       time.Time    `json:"started_at"`
-	CompletedAt     *time.Time   `json:"completed_at"`
-	Results         []GameResult `json:"results,omitempty"`
-}
-
-// GameResult represents one mini-game score inside an attempt.
-type GameResult struct {
-	ID          uuid.UUID       `json:"id"`
-	AttemptID   uuid.UUID       `json:"attempt_id"`
-	GameID      string          `json:"game_id"`
-	Score       int16           `json:"score"`
+type GameResultInput struct {
+	GameID      uuid.UUID       `json:"game_id"`
+	ClientScore *int16          `json:"client_score"`
 	DurationMs  int32           `json:"duration_ms"`
-	IsValid     bool            `json:"is_valid"`
-	Metadata    json.RawMessage `json:"metadata"`
-	SubmittedAt time.Time       `json:"submitted_at"`
+	Evidence    json.RawMessage `json:"evidence"`
 }
 
-// Service enforces Daily Mind gameplay rules and attempt lifecycles.
+type SubmitAttemptInput struct {
+	AttemptID           *uuid.UUID
+	ChallengeDate       time.Time
+	IdempotencyKey      string
+	ClientReportedScore *int16
+	StartedAt           *time.Time
+	Results             []GameResultInput
+}
+
+type GameResult struct {
+	ID              uuid.UUID       `json:"id"`
+	GameID          uuid.UUID       `json:"game_id"`
+	GameSlug        string          `json:"game_slug,omitempty"`
+	GameName        string          `json:"game_name,omitempty"`
+	Position        int16           `json:"position"`
+	Score           int16           `json:"score"`
+	ComputedScore   int16           `json:"computed_score"`
+	ClientScore     *int16          `json:"client_score,omitempty"`
+	DurationMs      int32           `json:"duration_ms"`
+	IsValid         bool            `json:"is_valid"`
+	ValidationFlags []string        `json:"validation_flags"`
+	Evidence        json.RawMessage `json:"evidence"`
+	CreatedAt       time.Time       `json:"created_at"`
+}
+
+type Attempt struct {
+	ID                  uuid.UUID    `json:"id"`
+	DailyChallengeID    uuid.UUID    `json:"daily_challenge_id"`
+	ChallengeDate       string       `json:"challenge_date,omitempty"`
+	InstallationID      uuid.UUID    `json:"installation_id"`
+	AttemptNumber       int16        `json:"attempt_number"`
+	IdempotencyKey      string       `json:"idempotency_key"`
+	Status              string       `json:"status"`
+	TotalScore          int16        `json:"total_score"`
+	ClientReportedScore *int16       `json:"client_reported_score,omitempty"`
+	TotalDurationMs     int32        `json:"total_duration_ms"`
+	ValidationStatus    string       `json:"validation_status"`
+	ValidationFlags     []string     `json:"validation_flags"`
+	StartedAt           time.Time    `json:"started_at"`
+	SubmittedAt         *time.Time   `json:"submitted_at,omitempty"`
+	CompletedAt         *time.Time   `json:"completed_at,omitempty"`
+	Results             []GameResult `json:"results,omitempty"`
+}
+
 type Service struct {
 	pool       *pgxpool.Pool
 	q          *sqlcgen.Queries
@@ -67,242 +93,496 @@ func NewService(pool *pgxpool.Pool, q *sqlcgen.Queries, challengesSvc *challenge
 	}
 }
 
-func (s *Service) ListAttemptsForDate(ctx context.Context, playerID uuid.UUID, date time.Time) ([]Attempt, error) {
-	dc, err := s.challenges.GetOrCreateDailyChallenge(ctx, date)
-	if err != nil {
-		return nil, err
+// StartAttempt allocates a transaction-safe attempt slot (1..3) and locks the challenge
+// so its 5 games and configs become immutable once gameplay begins.
+func (s *Service) StartAttempt(ctx context.Context, inst identity.Installation, date time.Time, preallocatedID *uuid.UUID, idempotencyKey string) (Attempt, bool, error) {
+	idempotencyKey = strings.TrimSpace(idempotencyKey)
+	if idempotencyKey == "" || len(idempotencyKey) > 128 {
+		return Attempt{}, false, ErrInvalidIdempotency
 	}
 
-	rows, err := s.q.ListPlayerAttemptsForChallenge(ctx, sqlcgen.ListPlayerAttemptsForChallengeParams{
-		ChallengeID: dc.ID,
-		PlayerID:    playerID,
-	})
+	dc, err := s.challenges.GetOrCreatePublished(ctx, date)
 	if err != nil {
-		return nil, fmt.Errorf("list player attempts: %w", err)
-	}
-
-	out := make([]Attempt, 0, len(rows))
-	for _, r := range rows {
-		results, err := s.listResults(ctx, r.ID)
-		if err != nil {
-			return nil, err
-		}
-		a := fromSQLCAttempt(r)
-		a.Results = results
-		out = append(out, a)
-	}
-
-	return out, nil
-}
-
-func (s *Service) StartAttempt(ctx context.Context, playerID uuid.UUID, date time.Time) (Attempt, error) {
-	dc, err := s.challenges.GetOrCreateDailyChallenge(ctx, date)
-	if err != nil {
-		return Attempt{}, err
+		return Attempt{}, false, err
 	}
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return Attempt{}, fmt.Errorf("begin tx: %w", err)
+		return Attempt{}, false, fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	qtx := s.q.WithTx(tx)
 
-	count, err := qtx.CountPlayerAttemptsForChallenge(ctx, sqlcgen.CountPlayerAttemptsForChallengeParams{
-		ChallengeID: dc.ID,
-		PlayerID:    playerID,
-	})
-	if err != nil {
-		return Attempt{}, fmt.Errorf("count player attempts: %w", err)
+	if err := qtx.AcquireAttemptLock(ctx, sqlcgen.AcquireAttemptLockParams{
+		Column1: dc.ID.String(),
+		Column2: inst.ID.String(),
+	}); err != nil {
+		return Attempt{}, false, fmt.Errorf("acquire attempt lock: %w", err)
 	}
 
-	if int(count) >= challenges.MaxAttempts {
-		return Attempt{}, ErrAttemptLimitReached
+	// Idempotent lookup first.
+	if existing, err := qtx.GetAttemptByIdempotencyKey(ctx, sqlcgen.GetAttemptByIdempotencyKeyParams{
+		InstallationID: inst.ID,
+		IdempotencyKey: idempotencyKey,
+	}); err == nil {
+		if err := tx.Commit(ctx); err != nil {
+			return Attempt{}, false, err
+		}
+		out := fromSQLCAttempt(existing, dc.ChallengeDate)
+		out.Results, _ = s.loadResults(ctx, existing.ID)
+		return out, true, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return Attempt{}, false, fmt.Errorf("lookup idempotency key: %w", err)
+	}
+
+	attemptID := uuid.New()
+	if preallocatedID != nil && *preallocatedID != uuid.Nil {
+		attemptID = *preallocatedID
+		if existing, err := qtx.GetAttemptByID(ctx, attemptID); err == nil {
+			if existing.InstallationID != inst.ID || existing.DailyChallengeID != dc.ID {
+				return Attempt{}, false, ErrAttemptConflict
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return Attempt{}, false, err
+			}
+			out := fromSQLCAttempt(existing, dc.ChallengeDate)
+			out.Results, _ = s.loadResults(ctx, existing.ID)
+			return out, true, nil
+		}
+	}
+
+	count, err := qtx.CountAttemptsForChallenge(ctx, sqlcgen.CountAttemptsForChallengeParams{
+		DailyChallengeID: dc.ID,
+		InstallationID:   inst.ID,
+	})
+	if err != nil {
+		return Attempt{}, false, fmt.Errorf("count attempts: %w", err)
+	}
+	if int(count) >= challenges.MaxAttemptsPerDay {
+		return Attempt{}, false, ErrAttemptLimitReached
+	}
+
+	if err := qtx.LockDailyChallenge(ctx, dc.ID); err != nil {
+		return Attempt{}, false, fmt.Errorf("lock daily challenge: %w", err)
 	}
 
 	created, err := qtx.CreateAttempt(ctx, sqlcgen.CreateAttemptParams{
-		ChallengeID:   dc.ID,
-		PlayerID:      playerID,
-		AttemptNumber: int16(count + 1),
+		ID:               attemptID,
+		DailyChallengeID: dc.ID,
+		InstallationID:   inst.ID,
+		AttemptNumber:    int16(count + 1),
+		IdempotencyKey:   idempotencyKey,
+		StartedAt:        time.Now().UTC(),
 	})
 	if err != nil {
-		return Attempt{}, fmt.Errorf("create attempt: %w", err)
+		return Attempt{}, false, fmt.Errorf("create attempt: %w", err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return Attempt{}, fmt.Errorf("commit attempt tx: %w", err)
+		return Attempt{}, false, fmt.Errorf("commit attempt tx: %w", err)
 	}
 
-	return fromSQLCAttempt(created), nil
+	return fromSQLCAttempt(created, dc.ChallengeDate), false, nil
 }
 
-func (s *Service) SubmitGameResult(
-	ctx context.Context,
-	playerID uuid.UUID,
-	attemptID uuid.UUID,
-	gameID string,
-	score int16,
-	durationMs int32,
-	metadata json.RawMessage,
-) (GameResult, error) {
-	if score < 0 || score > challenges.PointsPerGame {
-		return GameResult{}, ErrInvalidScore
+// SubmitAttempt atomically validates all 5 game results, recomputes scores from evidence,
+// prevents duplicates/idempotent replays, locks the challenge, and updates leaderboard_entries
+// when the attempt is accepted and strictly better than the installation's previous best.
+func (s *Service) SubmitAttempt(ctx context.Context, inst identity.Installation, input SubmitAttemptInput) (Attempt, bool, error) {
+	idempotencyKey := strings.TrimSpace(input.IdempotencyKey)
+	if idempotencyKey == "" || len(idempotencyKey) > 128 {
+		return Attempt{}, false, ErrInvalidIdempotency
 	}
-	if durationMs < 0 {
-		return GameResult{}, ErrInvalidDuration
+	if len(input.Results) != challenges.DailyGameCount {
+		return Attempt{}, false, ErrInvalidResultCount
 	}
 
-	attempt, err := s.q.GetAttemptByID(ctx, attemptID)
+	dc, err := s.challenges.GetOrCreatePublished(ctx, input.ChallengeDate)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return GameResult{}, ErrAttemptNotFound
+		return Attempt{}, false, err
+	}
+
+	challengeGameByID := make(map[uuid.UUID]challenges.ChallengeGame, len(dc.Games))
+	for _, g := range dc.Games {
+		challengeGameByID[g.GameID] = g
+	}
+
+	seenGames := make(map[uuid.UUID]bool, len(input.Results))
+	for _, r := range input.Results {
+		if r.DurationMs < 0 {
+			return Attempt{}, false, ErrInvalidDuration
 		}
-		return GameResult{}, fmt.Errorf("get attempt: %w", err)
-	}
-
-	if attempt.PlayerID != playerID {
-		return GameResult{}, ErrAttemptForbidden
-	}
-	if attempt.Status != "in_progress" {
-		return GameResult{}, ErrAttemptClosed
-	}
-
-	inChallenge, err := s.q.IsGameInChallenge(ctx, sqlcgen.IsGameInChallengeParams{
-		ChallengeID: attempt.ChallengeID,
-		GameID:      gameID,
-	})
-	if err != nil {
-		return GameResult{}, fmt.Errorf("check game in challenge: %w", err)
-	}
-	if !inChallenge {
-		return GameResult{}, ErrGameNotInChallenge
-	}
-
-	metaBytes := []byte(`{}`)
-	if len(metadata) > 0 && json.Valid(metadata) {
-		metaBytes = metadata
-	}
-
-	row, err := s.q.UpsertGameResult(ctx, sqlcgen.UpsertGameResultParams{
-		AttemptID:  attemptID,
-		GameID:     gameID,
-		Score:      score,
-		DurationMs: durationMs,
-		IsValid:    true,
-		Metadata:   metaBytes,
-	})
-	if err != nil {
-		return GameResult{}, fmt.Errorf("upsert game result: %w", err)
-	}
-
-	return fromSQLCResult(row), nil
-}
-
-func (s *Service) CompleteAttempt(ctx context.Context, playerID, attemptID uuid.UUID) (Attempt, error) {
-	attempt, err := s.q.GetAttemptByID(ctx, attemptID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Attempt{}, ErrAttemptNotFound
+		if _, ok := challengeGameByID[r.GameID]; !ok {
+			return Attempt{}, false, ErrGameNotInChallenge
 		}
-		return Attempt{}, fmt.Errorf("get attempt: %w", err)
+		if seenGames[r.GameID] {
+			return Attempt{}, false, ErrDuplicateGameResult
+		}
+		seenGames[r.GameID] = true
 	}
 
-	if attempt.PlayerID != playerID {
-		return Attempt{}, ErrAttemptForbidden
-	}
-	if attempt.Status != "in_progress" {
-		return Attempt{}, ErrAttemptClosed
-	}
-
-	results, err := s.q.ListGameResultsForAttempt(ctx, attemptID)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return Attempt{}, fmt.Errorf("list attempt results: %w", err)
+		return Attempt{}, false, fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	qtx := s.q.WithTx(tx)
+
+	if err := qtx.AcquireAttemptLock(ctx, sqlcgen.AcquireAttemptLockParams{
+		Column1: dc.ID.String(),
+		Column2: inst.ID.String(),
+	}); err != nil {
+		return Attempt{}, false, fmt.Errorf("acquire attempt lock: %w", err)
 	}
 
-	if len(results) != challenges.DailyGameCount {
-		return Attempt{}, ErrIncompleteAttempt
+	// Idempotent replay check.
+	var target sqlcgen.Attempt
+	haveExisting := false
+
+	if existing, err := qtx.GetAttemptByIdempotencyKey(ctx, sqlcgen.GetAttemptByIdempotencyKeyParams{
+		InstallationID: inst.ID,
+		IdempotencyKey: idempotencyKey,
+	}); err == nil {
+		if existing.Status != "started" {
+			if err := tx.Commit(ctx); err != nil {
+				return Attempt{}, false, err
+			}
+			out := fromSQLCAttempt(existing, dc.ChallengeDate)
+			out.Results, _ = s.loadResults(ctx, existing.ID)
+			return out, true, nil
+		}
+		target = existing
+		haveExisting = true
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return Attempt{}, false, fmt.Errorf("lookup idempotency key: %w", err)
+	}
+
+	if !haveExisting && input.AttemptID != nil && *input.AttemptID != uuid.Nil {
+		if existing, err := qtx.GetAttemptByID(ctx, *input.AttemptID); err == nil {
+			if existing.InstallationID != inst.ID || existing.DailyChallengeID != dc.ID {
+				return Attempt{}, false, ErrAttemptConflict
+			}
+			if existing.Status != "started" {
+				if err := tx.Commit(ctx); err != nil {
+					return Attempt{}, false, err
+				}
+				out := fromSQLCAttempt(existing, dc.ChallengeDate)
+				out.Results, _ = s.loadResults(ctx, existing.ID)
+				return out, true, nil
+			}
+			target = existing
+			haveExisting = true
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return Attempt{}, false, fmt.Errorf("lookup attempt id: %w", err)
+		}
+	}
+
+	if err := qtx.LockDailyChallenge(ctx, dc.ID); err != nil {
+		return Attempt{}, false, fmt.Errorf("lock daily challenge: %w", err)
+	}
+
+	if !haveExisting {
+		count, err := qtx.CountAttemptsForChallenge(ctx, sqlcgen.CountAttemptsForChallengeParams{
+			DailyChallengeID: dc.ID,
+			InstallationID:   inst.ID,
+		})
+		if err != nil {
+			return Attempt{}, false, fmt.Errorf("count attempts: %w", err)
+		}
+		if int(count) >= challenges.MaxAttemptsPerDay {
+			return Attempt{}, false, ErrAttemptLimitReached
+		}
+
+		attemptID := uuid.New()
+		if input.AttemptID != nil && *input.AttemptID != uuid.Nil {
+			attemptID = *input.AttemptID
+		}
+
+		startedAt := time.Now().UTC()
+		if input.StartedAt != nil && !input.StartedAt.IsZero() {
+			startedAt = input.StartedAt.UTC()
+		}
+
+		target, err = qtx.CreateAttempt(ctx, sqlcgen.CreateAttemptParams{
+			ID:               attemptID,
+			DailyChallengeID: dc.ID,
+			InstallationID:   inst.ID,
+			AttemptNumber:    int16(count + 1),
+			IdempotencyKey:   idempotencyKey,
+			StartedAt:        startedAt,
+		})
+		if err != nil {
+			return Attempt{}, false, fmt.Errorf("create attempt: %w", err)
+		}
 	}
 
 	var totalScore int16
 	var totalDuration int32
-	allValid := true
+	attemptFlags := []string{}
+	savedResults := make([]GameResult, 0, len(input.Results))
 
-	for _, res := range results {
-		totalScore += res.Score
-		totalDuration += res.DurationMs
-		if !res.IsValid {
-			allValid = false
+	for _, resInput := range input.Results {
+		cg := challengeGameByID[resInput.GameID]
+		eval := EvaluateGameResult(cg.Slug, resInput.ClientScore, resInput.DurationMs, resInput.Evidence, cg.Config)
+
+		evBytes := []byte(`{}`)
+		if len(resInput.Evidence) > 0 && json.Valid(resInput.Evidence) {
+			evBytes = resInput.Evidence
 		}
+		flagsJSON, _ := json.Marshal(nonNilSlice(eval.Flags))
+
+		row, err := qtx.InsertGameResult(ctx, sqlcgen.InsertGameResultParams{
+			AttemptID:        target.ID,
+			DailyChallengeID: dc.ID,
+			GameID:           resInput.GameID,
+			Position:         cg.Position,
+			Score:            eval.ComputedScore,
+			ComputedScore:    eval.ComputedScore,
+			ClientScore:      resInput.ClientScore,
+			DurationMs:       resInput.DurationMs,
+			IsValid:          eval.IsValid,
+			ValidationFlags:  flagsJSON,
+			Evidence:         evBytes,
+		})
+		if err != nil {
+			return Attempt{}, false, fmt.Errorf("insert game result (%s): %w", cg.Slug, err)
+		}
+
+		totalScore += eval.ComputedScore
+		totalDuration += resInput.DurationMs
+		for _, f := range eval.Flags {
+			attemptFlags = append(attemptFlags, fmt.Sprintf("%s:%s", cg.Slug, f))
+		}
+
+		savedResults = append(savedResults, GameResult{
+			ID:              row.ID,
+			GameID:          row.GameID,
+			GameSlug:        cg.Slug,
+			GameName:        cg.Name,
+			Position:        row.Position,
+			Score:           row.Score,
+			ComputedScore:   row.ComputedScore,
+			ClientScore:     row.ClientScore,
+			DurationMs:      row.DurationMs,
+			IsValid:         row.IsValid,
+			ValidationFlags: nonNilSlice(eval.Flags),
+			Evidence:        json.RawMessage(evBytes),
+			CreatedAt:       row.CreatedAt.UTC(),
+		})
 	}
 
 	if totalScore > challenges.TotalMaxScore {
-		allValid = false
+		totalScore = challenges.TotalMaxScore
+		attemptFlags = append(attemptFlags, "total_score_clamped")
 	}
 
-	completed, err := s.q.CompleteAttempt(ctx, sqlcgen.CompleteAttemptParams{
-		ID:              attemptID,
-		TotalScore:      totalScore,
-		TotalDurationMs: totalDuration,
-		IsValid:         allValid,
+	if input.ClientReportedScore != nil && *input.ClientReportedScore != totalScore {
+		attemptFlags = append(attemptFlags, "client_total_mismatch")
+	}
+
+	status := "completed"
+	validationStatus := "accepted"
+	if len(attemptFlags) > 0 {
+		status = "flagged"
+		validationStatus = "flagged"
+	}
+
+	attemptFlagsJSON, _ := json.Marshal(nonNilSlice(attemptFlags))
+	finalized, err := qtx.FinalizeAttempt(ctx, sqlcgen.FinalizeAttemptParams{
+		ID:                  target.ID,
+		Status:              status,
+		TotalScore:          totalScore,
+		ClientReportedScore: input.ClientReportedScore,
+		TotalDurationMs:     totalDuration,
+		ValidationStatus:    validationStatus,
+		ValidationFlags:     attemptFlagsJSON,
 	})
 	if err != nil {
-		return Attempt{}, fmt.Errorf("complete attempt: %w", err)
+		return Attempt{}, false, fmt.Errorf("finalize attempt: %w", err)
 	}
 
-	out := fromSQLCAttempt(completed)
-	out.Results = make([]GameResult, 0, len(results))
-	for _, r := range results {
-		out.Results = append(out.Results, fromSQLCResult(r))
+	if validationStatus == "accepted" {
+		achievedAt := time.Now().UTC()
+		if finalized.CompletedAt.Valid {
+			achievedAt = finalized.CompletedAt.Time.UTC()
+		}
+		if err := qtx.UpsertLeaderboardEntryIfBetter(ctx, sqlcgen.UpsertLeaderboardEntryIfBetterParams{
+			DailyChallengeID:    dc.ID,
+			InstallationID:      inst.ID,
+			AttemptID:           finalized.ID,
+			DisplayNameSnapshot: inst.DisplayName,
+			Score:               finalized.TotalScore,
+			TotalDurationMs:     finalized.TotalDurationMs,
+			AchievedAt:          achievedAt,
+		}); err != nil {
+			return Attempt{}, false, fmt.Errorf("update leaderboard entry: %w", err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return Attempt{}, false, fmt.Errorf("commit submit tx: %w", err)
+	}
+
+	out := fromSQLCAttempt(finalized, dc.ChallengeDate)
+	out.Results = savedResults
+	return out, false, nil
+}
+
+func (s *Service) ListHistory(ctx context.Context, installationID uuid.UUID, date *time.Time, limit, offset int32) ([]Attempt, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	if date != nil {
+		rows, err := s.q.ListAttemptsForInstallationDate(ctx, sqlcgen.ListAttemptsForInstallationDateParams{
+			InstallationID: installationID,
+			ChallengeDate:  challenges.NormalizeUTCDate(*date),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list attempts for date: %w", err)
+		}
+		out := make([]Attempt, 0, len(rows))
+		for _, r := range rows {
+			a := fromSQLCHistoryDateRow(r)
+			a.Results, _ = s.loadResults(ctx, r.ID)
+			out = append(out, a)
+		}
+		return out, nil
+	}
+
+	rows, err := s.q.ListAttemptHistory(ctx, sqlcgen.ListAttemptHistoryParams{
+		InstallationID: installationID,
+		Limit:          limit,
+		Offset:         offset,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list attempt history: %w", err)
+	}
+	out := make([]Attempt, 0, len(rows))
+	for _, r := range rows {
+		a := fromSQLCHistoryRow(r)
+		a.Results, _ = s.loadResults(ctx, r.ID)
+		out = append(out, a)
 	}
 	return out, nil
 }
 
-func (s *Service) listResults(ctx context.Context, attemptID uuid.UUID) ([]GameResult, error) {
+func (s *Service) loadResults(ctx context.Context, attemptID uuid.UUID) ([]GameResult, error) {
 	rows, err := s.q.ListGameResultsForAttempt(ctx, attemptID)
 	if err != nil {
-		return nil, fmt.Errorf("list game results: %w", err)
+		return nil, err
 	}
 	out := make([]GameResult, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, fromSQLCResult(r))
+		out = append(out, GameResult{
+			ID:              r.ID,
+			GameID:          r.GameID,
+			GameSlug:        r.GameSlug,
+			GameName:        r.GameName,
+			Position:        r.Position,
+			Score:           r.Score,
+			ComputedScore:   r.ComputedScore,
+			ClientScore:     r.ClientScore,
+			DurationMs:      r.DurationMs,
+			IsValid:         r.IsValid,
+			ValidationFlags: decodeFlags(r.ValidationFlags),
+			Evidence:        json.RawMessage(r.Evidence),
+			CreatedAt:       r.CreatedAt.UTC(),
+		})
 	}
 	return out, nil
 }
 
-func fromSQLCAttempt(a sqlcgen.GameAttempt) Attempt {
-	var completedAt *time.Time
-	if a.CompletedAt.Valid {
-		t := a.CompletedAt.Time
-		completedAt = &t
-	}
+func fromSQLCAttempt(a sqlcgen.Attempt, challengeDate string) Attempt {
 	return Attempt{
-		ID:              a.ID,
-		ChallengeID:     a.ChallengeID,
-		PlayerID:        a.PlayerID,
-		AttemptNumber:   a.AttemptNumber,
-		Status:          a.Status,
-		TotalScore:      a.TotalScore,
-		TotalDurationMs: a.TotalDurationMs,
-		IsValid:         a.IsValid,
-		StartedAt:       a.StartedAt,
-		CompletedAt:     completedAt,
+		ID:                  a.ID,
+		DailyChallengeID:    a.DailyChallengeID,
+		ChallengeDate:       challengeDate,
+		InstallationID:      a.InstallationID,
+		AttemptNumber:       a.AttemptNumber,
+		IdempotencyKey:      a.IdempotencyKey,
+		Status:              a.Status,
+		TotalScore:          a.TotalScore,
+		ClientReportedScore: a.ClientReportedScore,
+		TotalDurationMs:     a.TotalDurationMs,
+		ValidationStatus:    a.ValidationStatus,
+		ValidationFlags:     decodeFlags(a.ValidationFlags),
+		StartedAt:           a.StartedAt.UTC(),
+		SubmittedAt:         toTimePtr(a.SubmittedAt),
+		CompletedAt:         toTimePtr(a.CompletedAt),
 	}
 }
 
-func fromSQLCResult(r sqlcgen.GameResult) GameResult {
-	meta := r.Metadata
-	if len(meta) == 0 {
-		meta = []byte(`{}`)
+func fromSQLCHistoryRow(r sqlcgen.ListAttemptHistoryRow) Attempt {
+	return Attempt{
+		ID:                  r.ID,
+		DailyChallengeID:    r.DailyChallengeID,
+		ChallengeDate:       r.ChallengeDate.UTC().Format("2006-01-02"),
+		InstallationID:      r.InstallationID,
+		AttemptNumber:       r.AttemptNumber,
+		IdempotencyKey:      r.IdempotencyKey,
+		Status:              r.Status,
+		TotalScore:          r.TotalScore,
+		ClientReportedScore: r.ClientReportedScore,
+		TotalDurationMs:     r.TotalDurationMs,
+		ValidationStatus:    r.ValidationStatus,
+		ValidationFlags:     decodeFlags(r.ValidationFlags),
+		StartedAt:           r.StartedAt.UTC(),
+		SubmittedAt:         toTimePtr(r.SubmittedAt),
+		CompletedAt:         toTimePtr(r.CompletedAt),
 	}
-	return GameResult{
-		ID:          r.ID,
-		AttemptID:   r.AttemptID,
-		GameID:      r.GameID,
-		Score:       r.Score,
-		DurationMs:  r.DurationMs,
-		IsValid:     r.IsValid,
-		Metadata:    json.RawMessage(meta),
-		SubmittedAt: r.SubmittedAt,
+}
+
+func fromSQLCHistoryDateRow(r sqlcgen.ListAttemptsForInstallationDateRow) Attempt {
+	return Attempt{
+		ID:                  r.ID,
+		DailyChallengeID:    r.DailyChallengeID,
+		ChallengeDate:       r.ChallengeDate.UTC().Format("2006-01-02"),
+		InstallationID:      r.InstallationID,
+		AttemptNumber:       r.AttemptNumber,
+		IdempotencyKey:      r.IdempotencyKey,
+		Status:              r.Status,
+		TotalScore:          r.TotalScore,
+		ClientReportedScore: r.ClientReportedScore,
+		TotalDurationMs:     r.TotalDurationMs,
+		ValidationStatus:    r.ValidationStatus,
+		ValidationFlags:     decodeFlags(r.ValidationFlags),
+		StartedAt:           r.StartedAt.UTC(),
+		SubmittedAt:         toTimePtr(r.SubmittedAt),
+		CompletedAt:         toTimePtr(r.CompletedAt),
 	}
+}
+
+func toTimePtr(ts pgtype.Timestamptz) *time.Time {
+	if !ts.Valid {
+		return nil
+	}
+	t := ts.Time.UTC()
+	return &t
+}
+
+func decodeFlags(raw []byte) []string {
+	if len(raw) == 0 {
+		return []string{}
+	}
+	var out []string
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return []string{}
+	}
+	return nonNilSlice(out)
+}
+
+func nonNilSlice(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return in
 }

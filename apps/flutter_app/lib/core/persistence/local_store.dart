@@ -13,4 +13,8 @@ abstract class LocalStore {
   Future<void> cacheJson(String namespace, String cacheKey, String jsonPayload);
 
   Future<String?> readCachedJson(String namespace, String cacheKey);
+
+  Future<void> clearCacheNamespace(String namespace);
+
+  Future<void> clearAll();
 }

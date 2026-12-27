@@ -1,43 +1,68 @@
--- name: GetDailyLeaderboard :many
-WITH best_attempts AS (
-    SELECT DISTINCT ON (ga.player_id)
-        ga.id AS attempt_id,
-        ga.player_id,
-        ga.attempt_number,
-        ga.total_score,
-        ga.total_duration_ms,
-        ga.completed_at
-    FROM game_attempts ga
-    INNER JOIN daily_challenges dc ON dc.id = ga.challenge_id
-    WHERE dc.challenge_date = $1
-      AND ga.status = 'completed'
-      AND ga.is_valid = TRUE
-    ORDER BY
-        ga.player_id,
-        ga.total_score DESC,
-        ga.total_duration_ms ASC,
-        ga.completed_at ASC
+-- name: UpsertLeaderboardEntryIfBetter :exec
+INSERT INTO leaderboard_entries (
+    daily_challenge_id,
+    installation_id,
+    attempt_id,
+    display_name_snapshot,
+    score,
+    total_duration_ms,
+    achieved_at,
+    updated_at
 )
+VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+ON CONFLICT (daily_challenge_id, installation_id) DO UPDATE
+SET
+    attempt_id = EXCLUDED.attempt_id,
+    display_name_snapshot = EXCLUDED.display_name_snapshot,
+    score = EXCLUDED.score,
+    total_duration_ms = EXCLUDED.total_duration_ms,
+    achieved_at = EXCLUDED.achieved_at,
+    updated_at = NOW()
+WHERE EXCLUDED.score > leaderboard_entries.score
+   OR (EXCLUDED.score = leaderboard_entries.score AND EXCLUDED.total_duration_ms < leaderboard_entries.total_duration_ms);
+
+-- name: SyncLeaderboardDisplayName :exec
+UPDATE leaderboard_entries
+SET display_name_snapshot = $2, updated_at = NOW()
+WHERE installation_id = $1;
+
+-- name: GetDailyLeaderboard :many
 SELECT
-    ROW_NUMBER() OVER (
-        ORDER BY ba.total_score DESC, ba.total_duration_ms ASC, ba.completed_at ASC
-    )::int AS rank,
-    ba.player_id,
-    p.display_name,
-    ba.attempt_id,
-    ba.attempt_number,
-    ba.total_score,
-    ba.total_duration_ms,
-    ba.completed_at
-FROM best_attempts ba
-INNER JOIN players p ON p.id = ba.player_id
-ORDER BY ba.total_score DESC, ba.total_duration_ms ASC, ba.completed_at ASC
+    RANK() OVER (ORDER BY le.score DESC)::int AS rank,
+    le.installation_id,
+    COALESCE(NULLIF(btrim(i.display_name), ''), le.display_name_snapshot) AS display_name,
+    le.attempt_id,
+    le.score,
+    le.total_duration_ms,
+    le.achieved_at
+FROM leaderboard_entries le
+INNER JOIN daily_challenges dc ON dc.id = le.daily_challenge_id
+INNER JOIN installations i ON i.id = le.installation_id
+WHERE dc.challenge_date = $1
+ORDER BY le.score DESC, le.total_duration_ms ASC, le.achieved_at ASC
 LIMIT $2 OFFSET $3;
 
--- name: CountDailyLeaderboardPlayers :one
-SELECT COUNT(DISTINCT ga.player_id)::int AS player_count
-FROM game_attempts ga
-INNER JOIN daily_challenges dc ON dc.id = ga.challenge_id
-WHERE dc.challenge_date = $1
-  AND ga.status = 'completed'
-  AND ga.is_valid = TRUE;
+-- name: CountDailyLeaderboardEntries :one
+SELECT COUNT(*)::int AS total_players
+FROM leaderboard_entries le
+INNER JOIN daily_challenges dc ON dc.id = le.daily_challenge_id
+WHERE dc.challenge_date = $1;
+
+-- name: GetInstallationDailyRank :one
+WITH ranked AS (
+    SELECT
+        RANK() OVER (ORDER BY le.score DESC)::int AS rank,
+        le.installation_id,
+        COALESCE(NULLIF(btrim(i.display_name), ''), le.display_name_snapshot) AS display_name,
+        le.attempt_id,
+        le.score,
+        le.total_duration_ms,
+        le.achieved_at
+    FROM leaderboard_entries le
+    INNER JOIN daily_challenges dc ON dc.id = le.daily_challenge_id
+    INNER JOIN installations i ON i.id = le.installation_id
+    WHERE dc.challenge_date = $1
+)
+SELECT rank, installation_id, display_name, attempt_id, score, total_duration_ms, achieved_at
+FROM ranked
+WHERE installation_id = $2;

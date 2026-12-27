@@ -1,16 +1,16 @@
-/// Represents an anonymous installation identity (no login/auth).
+/// Represents an anonymous installation identity backed by a server-issued token.
 class PlayerIdentity {
   const PlayerIdentity({
     required this.installationId,
     required this.platform,
-    this.playerId,
+    this.installationToken,
     this.displayName,
     this.syncedWithServer = false,
   });
 
   final String installationId;
   final String platform;
-  final String? playerId;
+  final String? installationToken;
   final String? displayName;
   final bool syncedWithServer;
 
@@ -20,25 +20,29 @@ class PlayerIdentity {
   }
 
   PlayerIdentity copyWith({
-    String? playerId,
+    String? installationId,
+    String? installationToken,
     String? displayName,
     bool clearDisplayName = false,
     bool? syncedWithServer,
   }) {
     return PlayerIdentity(
-      installationId: installationId,
+      installationId: installationId ?? this.installationId,
       platform: platform,
-      playerId: playerId ?? this.playerId,
+      installationToken: installationToken ?? this.installationToken,
       displayName: clearDisplayName ? null : (displayName ?? this.displayName),
       syncedWithServer: syncedWithServer ?? this.syncedWithServer,
     );
   }
 
-  factory PlayerIdentity.fromServerJson(Map<String, dynamic> json) {
+  factory PlayerIdentity.fromServerJson(
+    Map<String, dynamic> json, {
+    String? token,
+  }) {
     return PlayerIdentity(
-      installationId: json['installation_id'] as String,
+      installationId: json['id'] as String,
       platform: json['platform'] as String? ?? 'unknown',
-      playerId: json['id'] as String?,
+      installationToken: token,
       displayName: json['display_name'] as String?,
       syncedWithServer: true,
     );

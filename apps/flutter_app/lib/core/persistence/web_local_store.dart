@@ -1,7 +1,6 @@
 import 'package:daily_mind/core/persistence/local_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Web persistence adapter implementing [LocalStore] using browser storage.
 class WebLocalStore implements LocalStore {
   SharedPreferences? _prefs;
 
@@ -19,9 +18,8 @@ class WebLocalStore implements LocalStore {
   }
 
   @override
-  Future<String?> readString(String key) async {
-    return _requirePrefs.getString('kv:$key');
-  }
+  Future<String?> readString(String key) async =>
+      _requirePrefs.getString('kv:$key');
 
   @override
   Future<void> writeString(String key, String value) async {
@@ -43,7 +41,23 @@ class WebLocalStore implements LocalStore {
   }
 
   @override
-  Future<String?> readCachedJson(String namespace, String cacheKey) async {
-    return _requirePrefs.getString('cache:$namespace:$cacheKey');
+  Future<String?> readCachedJson(String namespace, String cacheKey) async =>
+      _requirePrefs.getString('cache:$namespace:$cacheKey');
+
+  @override
+  Future<void> clearCacheNamespace(String namespace) async {
+    final prefix = 'cache:$namespace:';
+    final keys = _requirePrefs
+        .getKeys()
+        .where((k) => k.startsWith(prefix))
+        .toList(growable: false);
+    for (final k in keys) {
+      await _requirePrefs.remove(k);
+    }
+  }
+
+  @override
+  Future<void> clearAll() async {
+    await _requirePrefs.clear();
   }
 }

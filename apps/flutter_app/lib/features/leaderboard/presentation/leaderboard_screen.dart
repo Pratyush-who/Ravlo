@@ -1,3 +1,8 @@
+import 'package:daily_mind/core/design_system/tokens.dart';
+import 'package:daily_mind/core/design_system/widgets/dm_card.dart';
+import 'package:daily_mind/core/design_system/widgets/dm_game_canvas.dart';
+import 'package:daily_mind/core/design_system/widgets/dm_state_views.dart';
+import 'package:daily_mind/core/design_system/widgets/dm_status_badge.dart';
 import 'package:daily_mind/features/leaderboard/presentation/leaderboard_providers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,112 +13,165 @@ class LeaderboardScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final leaderboardAsync = ref.watch(dailyLeaderboardProvider);
+    final myRankAsync = ref.watch(myDailyRankProvider);
     final theme = Theme.of(context);
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Daily Leaderboard'),
+        title: const Text('Leaderboard'),
         actions: [
           IconButton(
             tooltip: 'Refresh leaderboard',
-            onPressed: () => ref.invalidate(dailyLeaderboardProvider),
-            icon: const Icon(Icons.refresh),
+            onPressed: () {
+              ref.invalidate(dailyLeaderboardProvider);
+              ref.invalidate(myDailyRankProvider);
+            },
+            icon: const Icon(Icons.refresh, size: 20),
           ),
+          const SizedBox(width: DmSpacing.xs),
         ],
       ),
-      body: Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 840),
-          child: leaderboardAsync.when(
-            loading: () => const Center(child: CircularProgressIndicator()),
-            error: (err, _) => Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
+      body: DmPageContainer(
+        maxWidth: 820,
+        child: leaderboardAsync.when(
+          loading: () => const DmLoadingView(message: 'Loading standings...'),
+          error: (err, _) => DmErrorView(
+            title: 'Leaderboard unavailable',
+            message: err.toString(),
+            onRetry: () {
+              ref.invalidate(dailyLeaderboardProvider);
+              ref.invalidate(myDailyRankProvider);
+            },
+          ),
+          data: (page) {
+            final myEntry = myRankAsync.asData?.value?.entry;
+            return ListView(
+              padding: const EdgeInsets.all(DmSpacing.xl),
+              children: [
+                Row(
                   children: [
-                    Text('Could not load leaderboard: $err'),
-                    const SizedBox(height: 12),
-                    FilledButton.tonalIcon(
-                      onPressed: () => ref.invalidate(dailyLeaderboardProvider),
-                      icon: const Icon(Icons.refresh),
-                      label: const Text('Retry'),
+                    DmStatusBadge(
+                      label: page.challengeDate,
+                      tone: DmBadgeTone.accent,
+                    ),
+                    const SizedBox(width: DmSpacing.sm),
+                    DmStatusBadge(
+                      label: '${page.totalPlayers} ranked',
+                      tone: DmBadgeTone.neutral,
                     ),
                   ],
                 ),
-              ),
-            ),
-            data: (page) {
-              if (page.entries.isEmpty) {
-                return Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(28),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.leaderboard_outlined,
-                              size: 40,
-                              color: theme.colorScheme.primary,
-                            ),
-                            const SizedBox(height: 12),
-                            Text(
-                              'No completed valid attempts yet',
-                              style: theme.textTheme.titleMedium?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              'UTC Date: ${page.challengeDate}. Only each player\'s highest completed valid attempt appears here.',
-                              textAlign: TextAlign.center,
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
+                const SizedBox(height: DmSpacing.lg),
+                if (myEntry != null) ...[
+                  DmCard(
+                    highlighted: true,
+                    padding: const EdgeInsets.all(DmSpacing.lg),
+                    child: Row(
+                      children: [
+                        Text(
+                          '#${myEntry.rank}',
+                          style: theme.textTheme.headlineSmall?.copyWith(
+                            color: DmColors.accentBright,
+                          ),
                         ),
-                      ),
+                        const SizedBox(width: DmSpacing.lg),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                myEntry.displayName,
+                                style: theme.textTheme.titleMedium,
+                              ),
+                              Text(
+                                'Your best accepted attempt • ${(myEntry.totalDurationMs / 1000).toStringAsFixed(1)}s',
+                                style: theme.textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                        Text(
+                          '${myEntry.score} / 100',
+                          style: theme.textTheme.titleLarge,
+                        ),
+                      ],
                     ),
                   ),
-                );
-              }
-
-              return ListView.separated(
-                padding: const EdgeInsets.all(20),
-                itemCount: page.entries.length,
-                separatorBuilder: (_, _) => const SizedBox(height: 8),
-                itemBuilder: (context, index) {
-                  final entry = page.entries[index];
-                  return Card(
-                    child: ListTile(
-                      leading: CircleAvatar(
-                        child: Text('#${entry.rank}'),
-                      ),
-                      title: Text(
-                        entry.displayName,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      subtitle: Text(
-                        'Best attempt #${entry.attemptNumber} • ${(entry.totalDurationMs / 1000).toStringAsFixed(1)}s',
-                      ),
-                      trailing: Text(
-                        '${entry.totalScore} / 100',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          color: theme.colorScheme.primary,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
+                  const SizedBox(height: DmSpacing.xl),
+                ],
+                if (page.entries.isEmpty)
+                  const DmEmptyView(
+                    icon: Icons.leaderboard_outlined,
+                    title: 'No accepted standings yet',
+                    message:
+                        'Only each player\'s highest server-accepted completed attempt appears here. Equal scores share a rank.',
+                  )
+                else
+                  DmCard(
+                    padding: EdgeInsets.zero,
+                    child: Column(
+                      children: [
+                        for (var i = 0; i < page.entries.length; i++) ...[
+                          if (i > 0) const Divider(height: 1),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: DmSpacing.lg,
+                              vertical: DmSpacing.md,
+                            ),
+                            child: Row(
+                              children: [
+                                SizedBox(
+                                  width: 44,
+                                  child: Text(
+                                    '#${page.entries[i].rank}',
+                                    style:
+                                        theme.textTheme.titleMedium?.copyWith(
+                                      color: page.entries[i].rank <= 3
+                                          ? DmColors.accentBright
+                                          : DmColors.textSecondary,
+                                    ),
+                                  ),
+                                ),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        page.entries[i].displayName,
+                                        style: theme.textTheme.bodyLarge,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      Text(
+                                        '${(page.entries[i].totalDurationMs / 1000).toStringAsFixed(1)}s total',
+                                        style: theme.textTheme.bodySmall,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Text(
+                                  '${page.entries[i].score}',
+                                  style: theme.textTheme.titleLarge?.copyWith(
+                                    color: DmColors.textPrimary,
+                                  ),
+                                ),
+                                const Text(
+                                  ' / 100',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: DmColors.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                  );
-                },
-              );
-            },
-          ),
+                  ),
+              ],
+            );
+          },
         ),
       ),
     );

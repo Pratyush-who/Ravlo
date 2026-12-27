@@ -10,60 +10,79 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const addDailyChallengeGame = `-- name: AddDailyChallengeGame :exec
-INSERT INTO daily_challenge_games (challenge_id, game_id, slot_order, config_json)
-VALUES ($1, $2, $3, $4)
-ON CONFLICT (challenge_id, game_id) DO NOTHING
+INSERT INTO daily_challenge_games (daily_challenge_id, game_id, position, game_seed, config_version, config)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (daily_challenge_id, game_id) DO NOTHING
 `
 
 type AddDailyChallengeGameParams struct {
-	ChallengeID uuid.UUID `json:"challenge_id"`
-	GameID      string    `json:"game_id"`
-	SlotOrder   int16     `json:"slot_order"`
-	ConfigJson  []byte    `json:"config_json"`
+	DailyChallengeID uuid.UUID `json:"daily_challenge_id"`
+	GameID           uuid.UUID `json:"game_id"`
+	Position         int16     `json:"position"`
+	GameSeed         string    `json:"game_seed"`
+	ConfigVersion    int32     `json:"config_version"`
+	Config           []byte    `json:"config"`
 }
 
 func (q *Queries) AddDailyChallengeGame(ctx context.Context, arg AddDailyChallengeGameParams) error {
 	_, err := q.db.Exec(ctx, addDailyChallengeGame,
-		arg.ChallengeID,
+		arg.DailyChallengeID,
 		arg.GameID,
-		arg.SlotOrder,
-		arg.ConfigJson,
+		arg.Position,
+		arg.GameSeed,
+		arg.ConfigVersion,
+		arg.Config,
 	)
 	return err
 }
 
 const createDailyChallenge = `-- name: CreateDailyChallenge :one
-INSERT INTO daily_challenges (challenge_date, total_max_score, max_attempts, selection_seed)
-VALUES ($1, 100, 3, $2)
+INSERT INTO daily_challenges (challenge_date, status, config_version, challenge_seed, total_max_score, max_attempts, published_at)
+VALUES ($1, $2, $3, $4, 100, 3, $5)
 ON CONFLICT (challenge_date) DO UPDATE
-SET selection_seed = daily_challenges.selection_seed
-RETURNING id, challenge_date, total_max_score, max_attempts, selection_seed, created_at
+SET updated_at = daily_challenges.updated_at
+RETURNING id, challenge_date, status, config_version, challenge_seed, total_max_score, max_attempts, published_at, locked_at, created_at, updated_at
 `
 
 type CreateDailyChallengeParams struct {
-	ChallengeDate time.Time `json:"challenge_date"`
-	SelectionSeed string    `json:"selection_seed"`
+	ChallengeDate time.Time          `json:"challenge_date"`
+	Status        string             `json:"status"`
+	ConfigVersion int32              `json:"config_version"`
+	ChallengeSeed string             `json:"challenge_seed"`
+	PublishedAt   pgtype.Timestamptz `json:"published_at"`
 }
 
 func (q *Queries) CreateDailyChallenge(ctx context.Context, arg CreateDailyChallengeParams) (DailyChallenge, error) {
-	row := q.db.QueryRow(ctx, createDailyChallenge, arg.ChallengeDate, arg.SelectionSeed)
+	row := q.db.QueryRow(ctx, createDailyChallenge,
+		arg.ChallengeDate,
+		arg.Status,
+		arg.ConfigVersion,
+		arg.ChallengeSeed,
+		arg.PublishedAt,
+	)
 	var i DailyChallenge
 	err := row.Scan(
 		&i.ID,
 		&i.ChallengeDate,
+		&i.Status,
+		&i.ConfigVersion,
+		&i.ChallengeSeed,
 		&i.TotalMaxScore,
 		&i.MaxAttempts,
-		&i.SelectionSeed,
+		&i.PublishedAt,
+		&i.LockedAt,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const getDailyChallengeByDate = `-- name: GetDailyChallengeByDate :one
-SELECT id, challenge_date, total_max_score, max_attempts, selection_seed, created_at
+SELECT id, challenge_date, status, config_version, challenge_seed, total_max_score, max_attempts, published_at, locked_at, created_at, updated_at
 FROM daily_challenges
 WHERE challenge_date = $1
 `
@@ -74,49 +93,109 @@ func (q *Queries) GetDailyChallengeByDate(ctx context.Context, challengeDate tim
 	err := row.Scan(
 		&i.ID,
 		&i.ChallengeDate,
+		&i.Status,
+		&i.ConfigVersion,
+		&i.ChallengeSeed,
 		&i.TotalMaxScore,
 		&i.MaxAttempts,
-		&i.SelectionSeed,
+		&i.PublishedAt,
+		&i.LockedAt,
 		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getDailyChallengeByID = `-- name: GetDailyChallengeByID :one
+SELECT id, challenge_date, status, config_version, challenge_seed, total_max_score, max_attempts, published_at, locked_at, created_at, updated_at
+FROM daily_challenges
+WHERE id = $1
+`
+
+func (q *Queries) GetDailyChallengeByID(ctx context.Context, id uuid.UUID) (DailyChallenge, error) {
+	row := q.db.QueryRow(ctx, getDailyChallengeByID, id)
+	var i DailyChallenge
+	err := row.Scan(
+		&i.ID,
+		&i.ChallengeDate,
+		&i.Status,
+		&i.ConfigVersion,
+		&i.ChallengeSeed,
+		&i.TotalMaxScore,
+		&i.MaxAttempts,
+		&i.PublishedAt,
+		&i.LockedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getDailyChallengeByIDForUpdate = `-- name: GetDailyChallengeByIDForUpdate :one
+SELECT id, challenge_date, status, config_version, challenge_seed, total_max_score, max_attempts, published_at, locked_at, created_at, updated_at
+FROM daily_challenges
+WHERE id = $1
+FOR UPDATE
+`
+
+func (q *Queries) GetDailyChallengeByIDForUpdate(ctx context.Context, id uuid.UUID) (DailyChallenge, error) {
+	row := q.db.QueryRow(ctx, getDailyChallengeByIDForUpdate, id)
+	var i DailyChallenge
+	err := row.Scan(
+		&i.ID,
+		&i.ChallengeDate,
+		&i.Status,
+		&i.ConfigVersion,
+		&i.ChallengeSeed,
+		&i.TotalMaxScore,
+		&i.MaxAttempts,
+		&i.PublishedAt,
+		&i.LockedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const getDailyChallengeGames = `-- name: GetDailyChallengeGames :many
 SELECT
-    dcg.challenge_id,
+    dcg.id,
+    dcg.daily_challenge_id,
     dcg.game_id,
-    dcg.slot_order,
-    dcg.config_json,
-    mg.name,
-    mg.category,
-    mg.description,
-    mg.max_score,
-    mg.is_implemented,
-    mg.is_active,
-    mg.sort_order
+    dcg.position,
+    dcg.game_seed,
+    dcg.config_version,
+    dcg.config,
+    g.slug,
+    g.name,
+    g.category,
+    g.description,
+    g.max_score,
+    g.sort_order
 FROM daily_challenge_games dcg
-INNER JOIN mini_games mg ON mg.id = dcg.game_id
-WHERE dcg.challenge_id = $1
-ORDER BY dcg.slot_order ASC
+INNER JOIN games g ON g.id = dcg.game_id
+WHERE dcg.daily_challenge_id = $1
+ORDER BY dcg.position ASC
 `
 
 type GetDailyChallengeGamesRow struct {
-	ChallengeID   uuid.UUID `json:"challenge_id"`
-	GameID        string    `json:"game_id"`
-	SlotOrder     int16     `json:"slot_order"`
-	ConfigJson    []byte    `json:"config_json"`
-	Name          string    `json:"name"`
-	Category      string    `json:"category"`
-	Description   string    `json:"description"`
-	MaxScore      int16     `json:"max_score"`
-	IsImplemented bool      `json:"is_implemented"`
-	IsActive      bool      `json:"is_active"`
-	SortOrder     int16     `json:"sort_order"`
+	ID               uuid.UUID `json:"id"`
+	DailyChallengeID uuid.UUID `json:"daily_challenge_id"`
+	GameID           uuid.UUID `json:"game_id"`
+	Position         int16     `json:"position"`
+	GameSeed         string    `json:"game_seed"`
+	ConfigVersion    int32     `json:"config_version"`
+	Config           []byte    `json:"config"`
+	Slug             string    `json:"slug"`
+	Name             string    `json:"name"`
+	Category         string    `json:"category"`
+	Description      string    `json:"description"`
+	MaxScore         int16     `json:"max_score"`
+	SortOrder        int16     `json:"sort_order"`
 }
 
-func (q *Queries) GetDailyChallengeGames(ctx context.Context, challengeID uuid.UUID) ([]GetDailyChallengeGamesRow, error) {
-	rows, err := q.db.Query(ctx, getDailyChallengeGames, challengeID)
+func (q *Queries) GetDailyChallengeGames(ctx context.Context, dailyChallengeID uuid.UUID) ([]GetDailyChallengeGamesRow, error) {
+	rows, err := q.db.Query(ctx, getDailyChallengeGames, dailyChallengeID)
 	if err != nil {
 		return nil, err
 	}
@@ -125,16 +204,18 @@ func (q *Queries) GetDailyChallengeGames(ctx context.Context, challengeID uuid.U
 	for rows.Next() {
 		var i GetDailyChallengeGamesRow
 		if err := rows.Scan(
-			&i.ChallengeID,
+			&i.ID,
+			&i.DailyChallengeID,
 			&i.GameID,
-			&i.SlotOrder,
-			&i.ConfigJson,
+			&i.Position,
+			&i.GameSeed,
+			&i.ConfigVersion,
+			&i.Config,
+			&i.Slug,
 			&i.Name,
 			&i.Category,
 			&i.Description,
 			&i.MaxScore,
-			&i.IsImplemented,
-			&i.IsActive,
 			&i.SortOrder,
 		); err != nil {
 			return nil, err
@@ -147,32 +228,35 @@ func (q *Queries) GetDailyChallengeGames(ctx context.Context, challengeID uuid.U
 	return items, nil
 }
 
-const listActiveMiniGames = `-- name: ListActiveMiniGames :many
-SELECT id, name, category, description, max_score, is_implemented, is_active, sort_order, created_at
-FROM mini_games
+const listActiveGames = `-- name: ListActiveGames :many
+SELECT id, slug, name, category, description, max_score, config_version, default_config, is_active, sort_order, created_at, updated_at
+FROM games
 WHERE is_active = TRUE
 ORDER BY sort_order ASC
 `
 
-func (q *Queries) ListActiveMiniGames(ctx context.Context) ([]MiniGame, error) {
-	rows, err := q.db.Query(ctx, listActiveMiniGames)
+func (q *Queries) ListActiveGames(ctx context.Context) ([]Game, error) {
+	rows, err := q.db.Query(ctx, listActiveGames)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []MiniGame{}
+	items := []Game{}
 	for rows.Next() {
-		var i MiniGame
+		var i Game
 		if err := rows.Scan(
 			&i.ID,
+			&i.Slug,
 			&i.Name,
 			&i.Category,
 			&i.Description,
 			&i.MaxScore,
-			&i.IsImplemented,
+			&i.ConfigVersion,
+			&i.DefaultConfig,
 			&i.IsActive,
 			&i.SortOrder,
 			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -184,31 +268,34 @@ func (q *Queries) ListActiveMiniGames(ctx context.Context) ([]MiniGame, error) {
 	return items, nil
 }
 
-const listAllMiniGames = `-- name: ListAllMiniGames :many
-SELECT id, name, category, description, max_score, is_implemented, is_active, sort_order, created_at
-FROM mini_games
+const listAllGames = `-- name: ListAllGames :many
+SELECT id, slug, name, category, description, max_score, config_version, default_config, is_active, sort_order, created_at, updated_at
+FROM games
 ORDER BY sort_order ASC
 `
 
-func (q *Queries) ListAllMiniGames(ctx context.Context) ([]MiniGame, error) {
-	rows, err := q.db.Query(ctx, listAllMiniGames)
+func (q *Queries) ListAllGames(ctx context.Context) ([]Game, error) {
+	rows, err := q.db.Query(ctx, listAllGames)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []MiniGame{}
+	items := []Game{}
 	for rows.Next() {
-		var i MiniGame
+		var i Game
 		if err := rows.Scan(
 			&i.ID,
+			&i.Slug,
 			&i.Name,
 			&i.Category,
 			&i.Description,
 			&i.MaxScore,
-			&i.IsImplemented,
+			&i.ConfigVersion,
+			&i.DefaultConfig,
 			&i.IsActive,
 			&i.SortOrder,
 			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -218,4 +305,91 @@ func (q *Queries) ListAllMiniGames(ctx context.Context) ([]MiniGame, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const listUpcomingChallenges = `-- name: ListUpcomingChallenges :many
+SELECT id, challenge_date, status, config_version, challenge_seed, total_max_score, max_attempts, published_at, locked_at, created_at, updated_at
+FROM daily_challenges
+WHERE challenge_date > $1 AND challenge_date <= $2 AND status IN ('published', 'locked')
+ORDER BY challenge_date ASC
+`
+
+type ListUpcomingChallengesParams struct {
+	ChallengeDate   time.Time `json:"challenge_date"`
+	ChallengeDate_2 time.Time `json:"challenge_date_2"`
+}
+
+func (q *Queries) ListUpcomingChallenges(ctx context.Context, arg ListUpcomingChallengesParams) ([]DailyChallenge, error) {
+	rows, err := q.db.Query(ctx, listUpcomingChallenges, arg.ChallengeDate, arg.ChallengeDate_2)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DailyChallenge{}
+	for rows.Next() {
+		var i DailyChallenge
+		if err := rows.Scan(
+			&i.ID,
+			&i.ChallengeDate,
+			&i.Status,
+			&i.ConfigVersion,
+			&i.ChallengeSeed,
+			&i.TotalMaxScore,
+			&i.MaxAttempts,
+			&i.PublishedAt,
+			&i.LockedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockDailyChallenge = `-- name: LockDailyChallenge :exec
+UPDATE daily_challenges
+SET
+    status = 'locked',
+    locked_at = COALESCE(locked_at, NOW()),
+    updated_at = NOW()
+WHERE id = $1 AND status IN ('draft', 'published')
+`
+
+func (q *Queries) LockDailyChallenge(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockDailyChallenge, id)
+	return err
+}
+
+const publishDailyChallenge = `-- name: PublishDailyChallenge :one
+UPDATE daily_challenges
+SET
+    status = 'published',
+    published_at = COALESCE(published_at, NOW()),
+    updated_at = NOW()
+WHERE challenge_date = $1 AND status = 'draft'
+RETURNING id, challenge_date, status, config_version, challenge_seed, total_max_score, max_attempts, published_at, locked_at, created_at, updated_at
+`
+
+func (q *Queries) PublishDailyChallenge(ctx context.Context, challengeDate time.Time) (DailyChallenge, error) {
+	row := q.db.QueryRow(ctx, publishDailyChallenge, challengeDate)
+	var i DailyChallenge
+	err := row.Scan(
+		&i.ID,
+		&i.ChallengeDate,
+		&i.Status,
+		&i.ConfigVersion,
+		&i.ChallengeSeed,
+		&i.TotalMaxScore,
+		&i.MaxAttempts,
+		&i.PublishedAt,
+		&i.LockedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }

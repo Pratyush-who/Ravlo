@@ -2,14 +2,11 @@ import 'package:daily_mind/core/config/app_config.dart';
 import 'package:daily_mind/core/errors/app_exception.dart';
 import 'package:dio/dio.dart';
 
-/// Centralized HTTP client for the Daily Mind Go backend.
-///
-/// Unwraps the backend `{ data, error, request_id }` envelope and maps all
-/// failures into [AppException].
+/// Centralized HTTP client for the Daily Mind `/api/v1` Go backend.
 class ApiClient {
   ApiClient({
     required AppConfig config,
-    required String? Function() installationIdProvider,
+    required String? Function() installationTokenProvider,
   }) : _dio = Dio(
           BaseOptions(
             baseUrl: config.apiBaseUrl,
@@ -25,9 +22,9 @@ class ApiClient {
     _dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) {
-          final installationId = installationIdProvider();
-          if (installationId != null && installationId.isNotEmpty) {
-            options.headers['X-Installation-ID'] = installationId;
+          final token = installationTokenProvider();
+          if (token != null && token.isNotEmpty) {
+            options.headers['X-Installation-Token'] = token;
           }
           handler.next(options);
         },
@@ -40,32 +37,14 @@ class ApiClient {
   Future<Map<String, dynamic>> get(
     String path, {
     Map<String, dynamic>? queryParameters,
-  }) async {
-    return _request(
-      () => _dio.get<dynamic>(path, queryParameters: queryParameters),
-    );
-  }
+  }) =>
+      _request(() => _dio.get<dynamic>(path, queryParameters: queryParameters));
 
-  Future<Map<String, dynamic>> post(
-    String path, {
-    Object? data,
-  }) async {
-    return _request(() => _dio.post<dynamic>(path, data: data));
-  }
+  Future<Map<String, dynamic>> post(String path, {Object? data}) =>
+      _request(() => _dio.post<dynamic>(path, data: data));
 
-  Future<Map<String, dynamic>> put(
-    String path, {
-    Object? data,
-  }) async {
-    return _request(() => _dio.put<dynamic>(path, data: data));
-  }
-
-  Future<Map<String, dynamic>> patch(
-    String path, {
-    Object? data,
-  }) async {
-    return _request(() => _dio.patch<dynamic>(path, data: data));
-  }
+  Future<Map<String, dynamic>> patch(String path, {Object? data}) =>
+      _request(() => _dio.patch<dynamic>(path, data: data));
 
   Future<Map<String, dynamic>> _request(
     Future<Response<dynamic>> Function() send,
@@ -125,7 +104,7 @@ class ApiClient {
       case DioExceptionType.connectionError:
         return const AppException(
           code: 'network_error',
-          message: 'Unable to reach Daily Mind API. Check your connection.',
+          message: 'Offline. Unable to reach the Daily Mind API.',
         );
       default:
         return AppException(

@@ -1,7 +1,14 @@
-import 'package:daily_mind/core/providers/core_providers.dart';
+import 'package:daily_mind/core/design_system/tokens.dart';
+import 'package:daily_mind/core/design_system/widgets/dm_button.dart';
+import 'package:daily_mind/core/design_system/widgets/dm_card.dart';
+import 'package:daily_mind/core/design_system/widgets/dm_game_canvas.dart';
+import 'package:daily_mind/core/design_system/widgets/dm_state_views.dart';
+import 'package:daily_mind/core/design_system/widgets/dm_status_badge.dart';
 import 'package:daily_mind/features/identity/presentation/identity_providers.dart';
+import 'package:daily_mind/features/session/presentation/session_controller.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 class ProfileScreen extends ConsumerStatefulWidget {
   const ProfileScreen({super.key});
@@ -21,7 +28,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     super.dispose();
   }
 
-  Future<void> _saveDisplayName() async {
+  Future<void> _saveName() async {
     setState(() => _saving = true);
     try {
       await ref
@@ -35,142 +42,224 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to update display name: $e')),
+          SnackBar(content: Text('Could not update display name: $e')),
         );
       }
     } finally {
-      if (mounted) {
-        setState(() => _saving = false);
-      }
+      if (mounted) setState(() => _saving = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final identityAsync = ref.watch(identityControllerProvider);
-    final config = ref.watch(appConfigProvider);
+    final historyAsync = ref.watch(attemptHistoryProvider);
     final theme = Theme.of(context);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Identity & Settings')),
-      body: Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 680),
-          child: identityAsync.when(
-            loading: () => const Center(child: CircularProgressIndicator()),
-            error: (err, _) => Center(child: Text('Identity error: $err')),
-            data: (identity) {
-              if (!_initialized) {
-                _nameController.text = identity.displayName ?? '';
-                _initialized = true;
-              }
-              return ListView(
-                padding: const EdgeInsets.all(20),
-                children: [
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Anonymous Player Identity',
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            'Daily Mind does not require login, email, password, OTP, or social accounts. Your device uses an anonymous installation identity.',
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-                          TextField(
-                            controller: _nameController,
-                            maxLength: 40,
-                            decoration: const InputDecoration(
-                              labelText: 'Optional Display Name',
-                              hintText: 'Anonymous Mind',
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          Wrap(
-                            spacing: 12,
-                            children: [
-                              FilledButton(
-                                onPressed: _saving ? null : _saveDisplayName,
-                                child: Text(
-                                  _saving ? 'Saving...' : 'Save Name',
-                                ),
-                              ),
-                              OutlinedButton.icon(
-                                onPressed: () => ref
-                                    .read(identityControllerProvider.notifier)
-                                    .syncWithServer(),
-                                icon: const Icon(Icons.sync),
-                                label: const Text('Sync Identity'),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Diagnostics',
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          _InfoRow(
-                            label: 'Installation ID',
-                            value: identity.installationId,
-                          ),
-                          _InfoRow(
-                            label: 'Sync Status',
-                            value: identity.syncedWithServer
-                                ? 'Synced with API'
-                                : 'Offline / local only',
-                          ),
-                          _InfoRow(
-                            label: 'Platform',
-                            value: identity.platform,
-                          ),
-                          _InfoRow(
-                            label: 'API Base URL',
-                            value: config.apiBaseUrl,
-                          ),
-                          _InfoRow(
-                            label: 'Environment',
-                            value: config.appEnv,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              );
-            },
+      appBar: AppBar(
+        title: const Text('Profile'),
+        actions: [
+          IconButton(
+            tooltip: 'Settings',
+            onPressed: () => context.push('/settings'),
+            icon: const Icon(Icons.settings_outlined, size: 20),
           ),
+          const SizedBox(width: DmSpacing.xs),
+        ],
+      ),
+      body: DmPageContainer(
+        maxWidth: 760,
+        child: identityAsync.when(
+          loading: () => const DmLoadingView(message: 'Loading profile...'),
+          error: (err, _) => DmErrorView(
+            title: 'Profile unavailable',
+            message: err.toString(),
+            onRetry: () => ref.invalidate(identityControllerProvider),
+          ),
+          data: (identity) {
+            if (!_initialized) {
+              _nameController.text = identity.displayName ?? '';
+              _initialized = true;
+            }
+            final history = historyAsync.asData?.value ?? const [];
+            var personalBest = 0;
+            for (final h in history) {
+              if (h.validationStatus == 'accepted' &&
+                  h.totalScore > personalBest) {
+                personalBest = h.totalScore;
+              }
+            }
+
+            return ListView(
+              padding: const EdgeInsets.all(DmSpacing.xl),
+              children: [
+                DmCard(
+                  padding: const EdgeInsets.all(DmSpacing.xl),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  identity.effectiveLabel,
+                                  style: theme.textTheme.headlineSmall,
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  'Anonymous installation • No account required',
+                                  style: theme.textTheme.bodySmall,
+                                ),
+                              ],
+                            ),
+                          ),
+                          DmStatusBadge(
+                            label: identity.syncedWithServer
+                                ? 'Synced'
+                                : 'Offline',
+                            tone: identity.syncedWithServer
+                                ? DmBadgeTone.success
+                                : DmBadgeTone.warning,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: DmSpacing.xl),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _MiniStat(
+                              label: 'PERSONAL BEST',
+                              value: personalBest > 0
+                                  ? '$personalBest / 100'
+                                  : '—',
+                            ),
+                          ),
+                          const SizedBox(width: DmSpacing.md),
+                          Expanded(
+                            child: _MiniStat(
+                              label: 'TOTAL ATTEMPTS',
+                              value: '${history.length}',
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: DmSpacing.xl),
+                      TextField(
+                        controller: _nameController,
+                        maxLength: 40,
+                        decoration: const InputDecoration(
+                          labelText: 'Optional Display Name',
+                          hintText: 'Anonymous Mind',
+                        ),
+                      ),
+                      const SizedBox(height: DmSpacing.sm),
+                      Wrap(
+                        spacing: DmSpacing.md,
+                        runSpacing: DmSpacing.sm,
+                        children: [
+                          DmButton(
+                            label: 'Save Name',
+                            loading: _saving,
+                            onPressed: _saveName,
+                          ),
+                          DmButton(
+                            label: 'Sync Identity',
+                            variant: DmButtonVariant.secondary,
+                            icon: Icons.sync,
+                            onPressed: () => ref
+                                .read(identityControllerProvider.notifier)
+                                .syncWithServer(),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: DmSpacing.xxl),
+                Text(
+                  'Attempt History',
+                  style: theme.textTheme.titleLarge,
+                ),
+                const SizedBox(height: DmSpacing.md),
+                historyAsync.when(
+                  loading: () => const DmLoadingView(message: 'Loading...'),
+                  error: (err, _) => DmErrorView(
+                    title: 'History unavailable',
+                    message: err.toString(),
+                    onRetry: () => ref.invalidate(attemptHistoryProvider),
+                  ),
+                  data: (items) {
+                    if (items.isEmpty) {
+                      return const DmEmptyView(
+                        icon: Icons.history_outlined,
+                        title: 'No attempts yet',
+                        message:
+                            'Complete a daily challenge to see your personal best and full breakdown here.',
+                      );
+                    }
+                    return DmCard(
+                      padding: EdgeInsets.zero,
+                      child: Column(
+                        children: [
+                          for (var i = 0; i < items.length; i++) ...[
+                            if (i > 0) const Divider(height: 1),
+                            Padding(
+                              padding: const EdgeInsets.all(DmSpacing.lg),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          '${items[i].challengeDate} • Attempt #${items[i].attemptNumber}',
+                                          style: theme.textTheme.titleMedium,
+                                        ),
+                                        const SizedBox(height: 4),
+                                        DmStatusBadge(
+                                          label: items[i]
+                                              .validationStatus
+                                              .toUpperCase(),
+                                          tone: switch (
+                                              items[i].validationStatus) {
+                                            'accepted' => DmBadgeTone.success,
+                                            'flagged' => DmBadgeTone.warning,
+                                            'rejected' => DmBadgeTone.danger,
+                                            _ => DmBadgeTone.neutral,
+                                          },
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Text(
+                                    '${items[i].totalScore} / 100',
+                                    style: theme.textTheme.titleLarge,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
   }
 }
 
-class _InfoRow extends StatelessWidget {
-  const _InfoRow({required this.label, required this.value});
+class _MiniStat extends StatelessWidget {
+  const _MiniStat({required this.label, required this.value});
 
   final String label;
   final String value;
@@ -178,28 +267,19 @@ class _InfoRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
+    return Container(
+      padding: const EdgeInsets.all(DmSpacing.md),
+      decoration: BoxDecoration(
+        color: DmColors.surfaceElevated,
+        borderRadius: BorderRadius.circular(DmRadius.md),
+        border: Border.all(color: DmColors.border),
+      ),
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: 130,
-            child: Text(
-              label,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-          Expanded(
-            child: SelectableText(
-              value,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
+          Text(label, style: theme.textTheme.labelSmall),
+          const SizedBox(height: 4),
+          Text(value, style: theme.textTheme.titleLarge),
         ],
       ),
     );

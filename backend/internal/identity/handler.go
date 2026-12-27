@@ -8,7 +8,7 @@ import (
 	"github.com/dailymind/backend/internal/httpapi"
 )
 
-const InstallationHeader = "X-Installation-ID"
+const TokenHeader = "X-Installation-Token"
 
 type Handler struct {
 	service *Service
@@ -19,15 +19,16 @@ func NewHandler(service *Service) *Handler {
 }
 
 type registerRequest struct {
-	InstallationID string `json:"installation_id"`
-	Platform       string `json:"platform"`
+	Platform    string  `json:"platform"`
+	AppVersion  string  `json:"app_version"`
+	DisplayName *string `json:"display_name"`
 }
 
 type updateDisplayNameRequest struct {
 	DisplayName *string `json:"display_name"`
 }
 
-// Register creates or updates an anonymous installation identity.
+// Register creates an anonymous installation and returns its one-time installation_token.
 func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 	var req registerRequest
 	if err := httpapi.DecodeJSON(r, &req); err != nil {
@@ -35,37 +36,28 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	player, err := h.service.RegisterOrTouch(r.Context(), req.InstallationID, req.Platform)
+	result, err := h.service.Register(r.Context(), req.Platform, req.AppVersion, req.DisplayName)
 	if err != nil {
 		writeDomainError(w, r, err)
 		return
 	}
 
-	httpapi.WriteJSON(w, r, http.StatusOK, player)
+	httpapi.WriteJSON(w, r, http.StatusCreated, result)
 }
 
-// GetMe returns the player record for the X-Installation-ID header.
+// GetMe returns the installation record associated with X-Installation-Token.
 func (h *Handler) GetMe(w http.ResponseWriter, r *http.Request) {
-	installationID := strings.TrimSpace(r.Header.Get(InstallationHeader))
-	if installationID == "" {
-		httpapi.WriteError(w, r, http.StatusBadRequest, "missing_installation_id", "Header X-Installation-ID is required.")
+	inst, ok := ResolveInstallation(w, r, h.service)
+	if !ok {
 		return
 	}
-
-	player, err := h.service.GetByInstallationID(r.Context(), installationID)
-	if err != nil {
-		writeDomainError(w, r, err)
-		return
-	}
-
-	httpapi.WriteJSON(w, r, http.StatusOK, player)
+	httpapi.WriteJSON(w, r, http.StatusOK, inst)
 }
 
-// UpdateDisplayName sets or clears the optional display name for the installation.
+// UpdateDisplayName sets, updates, or clears the optional display name.
 func (h *Handler) UpdateDisplayName(w http.ResponseWriter, r *http.Request) {
-	installationID := strings.TrimSpace(r.Header.Get(InstallationHeader))
-	if installationID == "" {
-		httpapi.WriteError(w, r, http.StatusBadRequest, "missing_installation_id", "Header X-Installation-ID is required.")
+	inst, ok := ResolveInstallation(w, r, h.service)
+	if !ok {
 		return
 	}
 
@@ -75,24 +67,40 @@ func (h *Handler) UpdateDisplayName(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	player, err := h.service.UpdateDisplayName(r.Context(), installationID, req.DisplayName)
+	updated, err := h.service.UpdateDisplayName(r.Context(), inst.ID, req.DisplayName)
 	if err != nil {
 		writeDomainError(w, r, err)
 		return
 	}
 
-	httpapi.WriteJSON(w, r, http.StatusOK, player)
+	httpapi.WriteJSON(w, r, http.StatusOK, updated)
+}
+
+// ResolveInstallation reads X-Installation-Token, hashes it, and loads the matching installation.
+func ResolveInstallation(w http.ResponseWriter, r *http.Request, svc *Service) (Installation, bool) {
+	token := strings.TrimSpace(r.Header.Get(TokenHeader))
+	if token == "" {
+		httpapi.WriteError(w, r, http.StatusBadRequest, "missing_installation_token", "Header X-Installation-Token is required.")
+		return Installation{}, false
+	}
+
+	inst, err := svc.ResolveByToken(r.Context(), token)
+	if err != nil {
+		writeDomainError(w, r, err)
+		return Installation{}, false
+	}
+	return inst, true
 }
 
 func writeDomainError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, ErrInvalidInstallationID),
-		errors.Is(err, ErrInvalidPlatform),
-		errors.Is(err, ErrInvalidDisplayName):
+	case errors.Is(err, ErrInvalidPlatform),
+		errors.Is(err, ErrInvalidDisplayName),
+		errors.Is(err, ErrInvalidToken):
 		httpapi.WriteError(w, r, http.StatusBadRequest, "validation_error", err.Error())
-	case errors.Is(err, ErrPlayerNotFound):
-		httpapi.WriteError(w, r, http.StatusNotFound, "player_not_found", "Installation identity was not found.")
+	case errors.Is(err, ErrNotFound):
+		httpapi.WriteError(w, r, http.StatusNotFound, "installation_not_found", "Installation token was not recognized.")
 	default:
-		httpapi.WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to process identity request.")
+		httpapi.WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to process installation request.")
 	}
 }

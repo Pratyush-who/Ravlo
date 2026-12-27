@@ -2,11 +2,14 @@ package leaderboard
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/dailymind/backend/internal/challenges"
 	"github.com/dailymind/backend/internal/database/sqlcgen"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -14,20 +17,21 @@ const (
 	MaxLimit     = 100
 )
 
-// Entry represents a player's single best completed valid attempt for a day.
+var ErrNotRanked = errors.New("installation has no accepted attempt for this date")
+
+// Entry represents a ranked installation on the daily leaderboard.
+// Equal scores share the same rank.
 type Entry struct {
-	Rank            int32      `json:"rank"`
-	PlayerID        uuid.UUID  `json:"player_id"`
-	DisplayName     string     `json:"display_name"`
-	IsAnonymous     bool       `json:"is_anonymous"`
-	AttemptID       uuid.UUID  `json:"attempt_id"`
-	AttemptNumber   int16      `json:"attempt_number"`
-	TotalScore      int16      `json:"total_score"`
-	TotalDurationMs int32      `json:"total_duration_ms"`
-	CompletedAt     *time.Time `json:"completed_at"`
+	Rank            int32     `json:"rank"`
+	InstallationID  uuid.UUID `json:"installation_id"`
+	DisplayName     string    `json:"display_name"`
+	IsAnonymous     bool      `json:"is_anonymous"`
+	AttemptID       uuid.UUID `json:"attempt_id"`
+	Score           int16     `json:"score"`
+	TotalDurationMs int32     `json:"total_duration_ms"`
+	AchievedAt      time.Time `json:"achieved_at"`
 }
 
-// Page holds a paginated daily leaderboard response.
 type Page struct {
 	ChallengeDate string  `json:"challenge_date"`
 	TotalPlayers  int32   `json:"total_players"`
@@ -36,7 +40,12 @@ type Page struct {
 	Entries       []Entry `json:"entries"`
 }
 
-// Service queries daily leaderboard standings.
+type RankResponse struct {
+	ChallengeDate string `json:"challenge_date"`
+	TotalPlayers  int32  `json:"total_players"`
+	Entry         *Entry `json:"entry"`
+}
+
 type Service struct {
 	q *sqlcgen.Queries
 }
@@ -46,7 +55,7 @@ func NewService(q *sqlcgen.Queries) *Service {
 }
 
 func (s *Service) GetDaily(ctx context.Context, date time.Time, limit, offset int32) (Page, error) {
-	utcDate := time.Date(date.UTC().Year(), date.UTC().Month(), date.UTC().Day(), 0, 0, 0, 0, time.UTC)
+	utcDate := challenges.NormalizeUTCDate(date)
 
 	if limit <= 0 {
 		limit = DefaultLimit
@@ -58,9 +67,9 @@ func (s *Service) GetDaily(ctx context.Context, date time.Time, limit, offset in
 		offset = 0
 	}
 
-	total, err := s.q.CountDailyLeaderboardPlayers(ctx, utcDate)
+	total, err := s.q.CountDailyLeaderboardEntries(ctx, utcDate)
 	if err != nil {
-		return Page{}, fmt.Errorf("count leaderboard players: %w", err)
+		return Page{}, fmt.Errorf("count leaderboard entries: %w", err)
 	}
 
 	rows, err := s.q.GetDailyLeaderboard(ctx, sqlcgen.GetDailyLeaderboardParams{
@@ -74,27 +83,16 @@ func (s *Service) GetDaily(ctx context.Context, date time.Time, limit, offset in
 
 	entries := make([]Entry, 0, len(rows))
 	for _, r := range rows {
-		displayName := "Anonymous Mind"
-		isAnon := true
-		if r.DisplayName != nil && *r.DisplayName != "" {
-			displayName = *r.DisplayName
-			isAnon = false
-		}
-		var completedAt *time.Time
-		if r.CompletedAt.Valid {
-			t := r.CompletedAt.Time
-			completedAt = &t
-		}
+		name, isAnon := formatDisplayName(r.DisplayName)
 		entries = append(entries, Entry{
 			Rank:            r.Rank,
-			PlayerID:        r.PlayerID,
-			DisplayName:     displayName,
+			InstallationID:  r.InstallationID,
+			DisplayName:     name,
 			IsAnonymous:     isAnon,
 			AttemptID:       r.AttemptID,
-			AttemptNumber:   r.AttemptNumber,
-			TotalScore:      r.TotalScore,
+			Score:           r.Score,
 			TotalDurationMs: r.TotalDurationMs,
-			CompletedAt:     completedAt,
+			AchievedAt:      r.AchievedAt.UTC(),
 		})
 	}
 
@@ -105,4 +103,53 @@ func (s *Service) GetDaily(ctx context.Context, date time.Time, limit, offset in
 		Offset:        offset,
 		Entries:       entries,
 	}, nil
+}
+
+func (s *Service) GetInstallationRank(ctx context.Context, date time.Time, installationID uuid.UUID) (RankResponse, error) {
+	utcDate := challenges.NormalizeUTCDate(date)
+
+	total, err := s.q.CountDailyLeaderboardEntries(ctx, utcDate)
+	if err != nil {
+		return RankResponse{}, fmt.Errorf("count leaderboard entries: %w", err)
+	}
+
+	row, err := s.q.GetInstallationDailyRank(ctx, sqlcgen.GetInstallationDailyRankParams{
+		ChallengeDate:  utcDate,
+		InstallationID: installationID,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return RankResponse{
+				ChallengeDate: utcDate.Format("2006-01-02"),
+				TotalPlayers:  total,
+				Entry:         nil,
+			}, ErrNotRanked
+		}
+		return RankResponse{}, fmt.Errorf("get installation rank: %w", err)
+	}
+
+	name, isAnon := formatDisplayName(row.DisplayName)
+	entry := &Entry{
+		Rank:            row.Rank,
+		InstallationID:  row.InstallationID,
+		DisplayName:     name,
+		IsAnonymous:     isAnon,
+		AttemptID:       row.AttemptID,
+		Score:           row.Score,
+		TotalDurationMs: row.TotalDurationMs,
+		AchievedAt:      row.AchievedAt.UTC(),
+	}
+
+	return RankResponse{
+		ChallengeDate: utcDate.Format("2006-01-02"),
+		TotalPlayers:  total,
+		Entry:         entry,
+	}, nil
+}
+
+func formatDisplayName(raw *string) (string, bool) {
+	if raw == nil || *raw == "" {
+		return "Anonymous Mind", true
+	}
+	return *raw, false
 }

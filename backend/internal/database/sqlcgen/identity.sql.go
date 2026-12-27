@@ -11,20 +11,55 @@ import (
 	"github.com/google/uuid"
 )
 
-const getPlayerByID = `-- name: GetPlayerByID :one
-SELECT id, installation_id, display_name, platform, created_at, updated_at, last_seen_at
-FROM players
+const createInstallation = `-- name: CreateInstallation :one
+INSERT INTO installations (token_hash, display_name, platform, app_version, last_seen_at)
+VALUES ($1, $2, $3, $4, NOW())
+RETURNING id, token_hash, display_name, platform, app_version, created_at, updated_at, last_seen_at
+`
+
+type CreateInstallationParams struct {
+	TokenHash   string  `json:"token_hash"`
+	DisplayName *string `json:"display_name"`
+	Platform    string  `json:"platform"`
+	AppVersion  string  `json:"app_version"`
+}
+
+func (q *Queries) CreateInstallation(ctx context.Context, arg CreateInstallationParams) (Installation, error) {
+	row := q.db.QueryRow(ctx, createInstallation,
+		arg.TokenHash,
+		arg.DisplayName,
+		arg.Platform,
+		arg.AppVersion,
+	)
+	var i Installation
+	err := row.Scan(
+		&i.ID,
+		&i.TokenHash,
+		&i.DisplayName,
+		&i.Platform,
+		&i.AppVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LastSeenAt,
+	)
+	return i, err
+}
+
+const getInstallationByID = `-- name: GetInstallationByID :one
+SELECT id, token_hash, display_name, platform, app_version, created_at, updated_at, last_seen_at
+FROM installations
 WHERE id = $1
 `
 
-func (q *Queries) GetPlayerByID(ctx context.Context, id uuid.UUID) (Player, error) {
-	row := q.db.QueryRow(ctx, getPlayerByID, id)
-	var i Player
+func (q *Queries) GetInstallationByID(ctx context.Context, id uuid.UUID) (Installation, error) {
+	row := q.db.QueryRow(ctx, getInstallationByID, id)
+	var i Installation
 	err := row.Scan(
 		&i.ID,
-		&i.InstallationID,
+		&i.TokenHash,
 		&i.DisplayName,
 		&i.Platform,
+		&i.AppVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.LastSeenAt,
@@ -32,20 +67,21 @@ func (q *Queries) GetPlayerByID(ctx context.Context, id uuid.UUID) (Player, erro
 	return i, err
 }
 
-const getPlayerByInstallationID = `-- name: GetPlayerByInstallationID :one
-SELECT id, installation_id, display_name, platform, created_at, updated_at, last_seen_at
-FROM players
-WHERE installation_id = $1
+const getInstallationByTokenHash = `-- name: GetInstallationByTokenHash :one
+SELECT id, token_hash, display_name, platform, app_version, created_at, updated_at, last_seen_at
+FROM installations
+WHERE token_hash = $1
 `
 
-func (q *Queries) GetPlayerByInstallationID(ctx context.Context, installationID string) (Player, error) {
-	row := q.db.QueryRow(ctx, getPlayerByInstallationID, installationID)
-	var i Player
+func (q *Queries) GetInstallationByTokenHash(ctx context.Context, tokenHash string) (Installation, error) {
+	row := q.db.QueryRow(ctx, getInstallationByTokenHash, tokenHash)
+	var i Installation
 	err := row.Scan(
 		&i.ID,
-		&i.InstallationID,
+		&i.TokenHash,
 		&i.DisplayName,
 		&i.Platform,
+		&i.AppVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.LastSeenAt,
@@ -53,60 +89,41 @@ func (q *Queries) GetPlayerByInstallationID(ctx context.Context, installationID 
 	return i, err
 }
 
-const updatePlayerDisplayName = `-- name: UpdatePlayerDisplayName :one
-UPDATE players
+const touchInstallation = `-- name: TouchInstallation :exec
+UPDATE installations
+SET last_seen_at = NOW(), updated_at = NOW()
+WHERE id = $1
+`
+
+func (q *Queries) TouchInstallation(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, touchInstallation, id)
+	return err
+}
+
+const updateInstallationDisplayName = `-- name: UpdateInstallationDisplayName :one
+UPDATE installations
 SET
     display_name = $2,
     updated_at = NOW(),
     last_seen_at = NOW()
-WHERE installation_id = $1
-RETURNING id, installation_id, display_name, platform, created_at, updated_at, last_seen_at
+WHERE id = $1
+RETURNING id, token_hash, display_name, platform, app_version, created_at, updated_at, last_seen_at
 `
 
-type UpdatePlayerDisplayNameParams struct {
-	InstallationID string  `json:"installation_id"`
-	DisplayName    *string `json:"display_name"`
+type UpdateInstallationDisplayNameParams struct {
+	ID          uuid.UUID `json:"id"`
+	DisplayName *string   `json:"display_name"`
 }
 
-func (q *Queries) UpdatePlayerDisplayName(ctx context.Context, arg UpdatePlayerDisplayNameParams) (Player, error) {
-	row := q.db.QueryRow(ctx, updatePlayerDisplayName, arg.InstallationID, arg.DisplayName)
-	var i Player
+func (q *Queries) UpdateInstallationDisplayName(ctx context.Context, arg UpdateInstallationDisplayNameParams) (Installation, error) {
+	row := q.db.QueryRow(ctx, updateInstallationDisplayName, arg.ID, arg.DisplayName)
+	var i Installation
 	err := row.Scan(
 		&i.ID,
-		&i.InstallationID,
+		&i.TokenHash,
 		&i.DisplayName,
 		&i.Platform,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.LastSeenAt,
-	)
-	return i, err
-}
-
-const upsertPlayerByInstallationID = `-- name: UpsertPlayerByInstallationID :one
-INSERT INTO players (installation_id, platform, last_seen_at)
-VALUES ($1, $2, NOW())
-ON CONFLICT (installation_id) DO UPDATE
-SET
-    platform = EXCLUDED.platform,
-    last_seen_at = NOW(),
-    updated_at = NOW()
-RETURNING id, installation_id, display_name, platform, created_at, updated_at, last_seen_at
-`
-
-type UpsertPlayerByInstallationIDParams struct {
-	InstallationID string `json:"installation_id"`
-	Platform       string `json:"platform"`
-}
-
-func (q *Queries) UpsertPlayerByInstallationID(ctx context.Context, arg UpsertPlayerByInstallationIDParams) (Player, error) {
-	row := q.db.QueryRow(ctx, upsertPlayerByInstallationID, arg.InstallationID, arg.Platform)
-	var i Player
-	err := row.Scan(
-		&i.ID,
-		&i.InstallationID,
-		&i.DisplayName,
-		&i.Platform,
+		&i.AppVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.LastSeenAt,
