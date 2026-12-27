@@ -271,6 +271,11 @@ func (s *Service) listResults(ctx context.Context, attemptID uuid.UUID) ([]GameR
 }
 
 func fromSQLCAttempt(a sqlcgen.GameAttempt) Attempt {
+	var completedAt *time.Time
+	if a.CompletedAt.Valid {
+		t := a.CompletedAt.Time
+		completedAt = &t
+	}
 	return Attempt{
 		ID:              a.ID,
 		ChallengeID:     a.ChallengeID,
@@ -281,7 +286,7 @@ func fromSQLCAttempt(a sqlcgen.GameAttempt) Attempt {
 		TotalDurationMs: a.TotalDurationMs,
 		IsValid:         a.IsValid,
 		StartedAt:       a.StartedAt,
-		CompletedAt:     a.CompletedAt,
+		CompletedAt:     completedAt,
 	}
 }
 
