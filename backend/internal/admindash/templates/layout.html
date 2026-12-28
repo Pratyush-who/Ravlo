@@ -1,0 +1,47 @@
+{{define "layout"}}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Daily Mind Admin</title>
+  <style>
+    :root {
+      --bg:#06090f; --surface:#0c121d; --elev:#121a28; --border:#1e2a3f;
+      --accent:#2b7fff; --accent-b:#5ca0ff; --text:#f1f5fb; --muted:#8c9db8;
+      --ok:#22c58b; --warn:#f5b041; --err:#ef5a6f;
+    }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); }
+    nav { display:flex; gap:16px; align-items:center; padding:14px 24px; background:var(--surface); border-bottom:1px solid var(--border); flex-wrap:wrap; }
+    nav a { color:var(--muted); text-decoration:none; font-size:14px; font-weight:600; }
+    nav a.active, nav a:hover { color:var(--accent-b); }
+    nav .brand { color:var(--text); font-weight:700; margin-right:auto; }
+    main { max-width:1120px; margin:0 auto; padding:24px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; margin-bottom:20px; }
+    .card { background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:16px; margin-bottom:16px; }
+    .label { font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); }
+    .val { font-size:26px; font-weight:700; margin-top:4px; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th, td { text-align:left; padding:10px 8px; border-bottom:1px solid var(--border); }
+    th { color:var(--muted); font-size:11px; text-transform:uppercase; }
+    input, select, button { background:var(--elev); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 12px; font-size:13px; }
+    button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; cursor:pointer; }
+    button.danger { background:rgba(239,90,111,.15); border-color:var(--err); color:var(--err); cursor:pointer; }
+    .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+    .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; background:var(--elev); color:var(--accent-b); }
+    .msg { padding:10px 14px; border-radius:10px; background:rgba(43,127,255,.15); border:1px solid var(--accent); margin-bottom:16px; font-size:13px; }
+  </style>
+</head>
+<body>
+  <nav>
+    <span class="brand">Daily Mind · Private Admin</span>
+    <a href="/admin" class="{{if eq .Nav "overview"}}active{{end}}">Overview</a>
+    <a href="/admin/challenges" class="{{if eq .Nav "challenges"}}active{{end}}">Challenges</a>
+    <a href="/admin/moderation" class="{{if eq .Nav "moderation"}}active{{end}}">Moderation</a>
+    <form method="post" action="/admin/logout" style="margin:0"><button type="submit">Sign out</button></form>
+  </nav>
+  <main>{{template "content" .}}</main>
+</body>
+</html>
+{{end}}

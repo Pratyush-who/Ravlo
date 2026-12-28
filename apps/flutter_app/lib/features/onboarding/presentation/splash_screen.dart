@@ -1,10 +1,13 @@
 import 'package:daily_mind/core/design_system/tokens.dart';
 import 'package:daily_mind/core/providers/core_providers.dart';
+import 'package:daily_mind/core/sync/sync_operation.dart';
+import 'package:daily_mind/core/sync/sync_queue_service.dart';
 import 'package:daily_mind/features/identity/presentation/identity_providers.dart';
 import 'package:daily_mind/features/session/presentation/session_controller.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:uuid/uuid.dart';
 
 class SplashScreen extends ConsumerStatefulWidget {
   const SplashScreen({super.key});
@@ -23,6 +26,23 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
   Future<void> _bootstrap() async {
     final introSeenFuture = ref.read(introSeenProvider.notifier).load();
     final restoreFuture = ref.read(challengeSessionProvider.notifier).restore();
+
+    // Track public landing-link visits with challenge attribution separately from shares.
+    final refParam = Uri.base.queryParameters['ref'];
+    final challengeParam = Uri.base.queryParameters['challenge'];
+    if (refParam == 'share' || (challengeParam != null && challengeParam.isNotEmpty)) {
+      await ref.read(syncQueueServiceProvider).enqueue(
+        type: SyncOperationType.analyticsEvent,
+        idempotencyKey: 'landing-${const Uuid().v4()}',
+        payload: {
+          'event_name': 'public_landing_visit',
+          'properties': {
+            'ref': refParam ?? 'direct',
+            'challenge_date': ?challengeParam,
+          },
+        },
+      );
+    }
 
     // Wait for local identity + best-effort backend registration.
     try {

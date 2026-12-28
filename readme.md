@@ -1,26 +1,35 @@
 # Daily Mind
 
-Daily Mind is a daily perception and brain-game platform built as a monorepo with:
+**Daily Mind** is a production-ready daily perception and brain-game platform built as a monorepo with **Flutter** (Android, iOS, Web) and a **Go modular monolith** backend powered by **PostgreSQL**.
 
-- **Client:** Flutter & Dart (Android, iOS, Web), Riverpod, GoRouter, Dio, SQLite (`sqflite` on mobile / `SharedPreferences` adapter on web)
-- **Backend:** Go modular monolith (`chi`, `pgx/v5`, `sqlc`, `goose`, `slog`)
-- **Database:** PostgreSQL
-- **Infrastructure:** Docker, Docker Compose, Render (`render.yaml`)
+- **10 mini-games**, **5 selected daily** (UTC), **20 points each** (**100 total score**).
+- **Up to 3 daily attempts** per installation; only the highest server-accepted completed attempt appears on the leaderboard (equal scores share rank).
+- **No user authentication, email, password, OTP, or social login.** Anonymous installation identities use server-generated tokens stored only as SHA-256 hashes.
+- **Offline-first** gameplay with local persistence, durable sync queue (exponential backoff + jitter), and clearly labeled offline practice when uncached.
+- **Private admin dashboard** (`/admin`) built with Go `html/template`, protected by `ADMIN_SECRET` + `HttpOnly` sessions, completely separate from Flutter.
 
-See [docs/architecture.md](docs/architecture.md) for the system design, domain rules, and data flows.
+## Documentation
 
-## Quick Start
+- [Architecture Overview](docs/architecture.md)
+- [REST API Reference (`/api/v1`)](docs/api.md)
+- [Games Scoring Formulas & Limits](docs/games-scoring.md)
+- [Offline-First & Sync Policy](docs/offline-sync.md)
+- [Admin Dashboard & Analytics](docs/admin-analytics.md)
+- [Deployment, Backup & Operations](docs/deployment.md)
 
-### 1. Start Backend + PostgreSQL + Migrations
+## Quick Start (Local Docker Compose)
 
 ```bash
 cp .env.example .env
 docker compose up --build
 ```
 
-The API will be available at `http://localhost:8080` (`GET /healthz`, `GET /readyz`, `GET /v1/challenges/today`).
+This starts:
+- PostgreSQL 16 (`localhost:5432`) with persistent volume `pgdata`
+- One-shot `goose` migration & seed container
+- Go API (`http://localhost:8080`, `/healthz`, `/readyz`, `/api/v1/*`, `/admin`)
 
-### 2. Run the Flutter App
+## Run Flutter App Locally
 
 ```bash
 cd apps/flutter_app
@@ -33,11 +42,9 @@ flutter run -d chrome --dart-define=API_BASE_URL=http://localhost:8080
 flutter run -d emulator --dart-define=API_BASE_URL=http://10.0.2.2:8080
 ```
 
-## Backend Code Generation
+See [docs/deployment.md](docs/deployment.md) for production builds, Render Blueprint deployment, environment variables, backup/restore, and retention commands.
 
-After changing files in `backend/db/migrations/` or `backend/db/queries/`:
+## Known Limitations
 
-```bash
-cd backend
-sqlc generate
-```
+- **Anonymous Identity:** Clearing browser storage, reinstalling the mobile app, or switching devices creates a new installation identity. Installations do not map 1:1 to unique humans.
+- **Offline Anti-Cheat:** Because games execute locally and support offline completion, server-side validation recomputes scores from submitted evidence JSONB and flags implausible timings/mismatches rather than guaranteeing cryptographic proof of client input.

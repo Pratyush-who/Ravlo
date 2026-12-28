@@ -1,27 +1,32 @@
 import 'package:flutter/foundation.dart';
 
 /// Environment-based configuration supplied via `--dart-define`.
+/// Never embed backend secrets in the Flutter client bundle.
 class AppConfig {
   const AppConfig({
     required this.apiBaseUrl,
+    required this.publicWebUrl,
     required this.appEnv,
     required this.requestTimeout,
   });
 
   final String apiBaseUrl;
+  final String publicWebUrl;
   final String appEnv;
   final Duration requestTimeout;
 
   static const _envBaseUrl = String.fromEnvironment('API_BASE_URL');
-  static const _envName = String.fromEnvironment('APP_ENV', defaultValue: 'development');
+  static const _envPublicWebUrl = String.fromEnvironment(
+    'PUBLIC_WEB_URL',
+    defaultValue: 'https://dailymind.app',
+  );
+  static const _envName =
+      String.fromEnvironment('APP_ENV', defaultValue: 'development');
 
   factory AppConfig.fromEnvironment() {
-    final resolvedUrl = _envBaseUrl.isNotEmpty
-        ? _envBaseUrl
-        : _defaultBaseUrl();
-
     return AppConfig(
-      apiBaseUrl: resolvedUrl,
+      apiBaseUrl: _envBaseUrl.isNotEmpty ? _envBaseUrl : _defaultBaseUrl(),
+      publicWebUrl: _envPublicWebUrl,
       appEnv: _envName,
       requestTimeout: const Duration(seconds: 15),
     );
@@ -32,7 +37,6 @@ class AppConfig {
       return 'http://localhost:8080';
     }
     if (defaultTargetPlatform == TargetPlatform.android) {
-      // Android emulator loopback to host machine.
       return 'http://10.0.2.2:8080';
     }
     return 'http://localhost:8080';

@@ -9,6 +9,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -27,7 +28,18 @@ type InsertAnalyticsEventParams struct {
 	OccurredAt     time.Time   `json:"occurred_at"`
 }
 
-func (q *Queries) InsertAnalyticsEvent(ctx context.Context, arg InsertAnalyticsEventParams) (AnalyticsEvent, error) {
+type InsertAnalyticsEventRow struct {
+	ID             uuid.UUID   `json:"id"`
+	InstallationID pgtype.UUID `json:"installation_id"`
+	EventName      string      `json:"event_name"`
+	Properties     []byte      `json:"properties"`
+	Platform       string      `json:"platform"`
+	AppVersion     string      `json:"app_version"`
+	OccurredAt     time.Time   `json:"occurred_at"`
+	CreatedAt      time.Time   `json:"created_at"`
+}
+
+func (q *Queries) InsertAnalyticsEvent(ctx context.Context, arg InsertAnalyticsEventParams) (InsertAnalyticsEventRow, error) {
 	row := q.db.QueryRow(ctx, insertAnalyticsEvent,
 		arg.InstallationID,
 		arg.EventName,
@@ -36,7 +48,7 @@ func (q *Queries) InsertAnalyticsEvent(ctx context.Context, arg InsertAnalyticsE
 		arg.AppVersion,
 		arg.OccurredAt,
 	)
-	var i AnalyticsEvent
+	var i InsertAnalyticsEventRow
 	err := row.Scan(
 		&i.ID,
 		&i.InstallationID,

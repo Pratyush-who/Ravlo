@@ -43,22 +43,33 @@ class LeaderboardScreen extends ConsumerWidget {
               ref.invalidate(myDailyRankProvider);
             },
           ),
-          data: (page) {
+          data: (cachedResult) {
+            final page = cachedResult.page;
             final myEntry = myRankAsync.asData?.value?.entry;
+            final ts = cachedResult.cachedAtUtc;
+            final hh = ts.hour.toString().padLeft(2, '0');
+            final mm = ts.minute.toString().padLeft(2, '0');
             return ListView(
               padding: const EdgeInsets.all(DmSpacing.xl),
               children: [
-                Row(
+                Wrap(
+                  spacing: DmSpacing.sm,
+                  runSpacing: DmSpacing.sm,
                   children: [
                     DmStatusBadge(
                       label: page.challengeDate,
                       tone: DmBadgeTone.accent,
                     ),
-                    const SizedBox(width: DmSpacing.sm),
                     DmStatusBadge(
                       label: '${page.totalPlayers} ranked',
                       tone: DmBadgeTone.neutral,
                     ),
+                    if (cachedResult.isFromCache)
+                      DmStatusBadge(
+                        label: 'Cached · $hh:$mm UTC',
+                        tone: DmBadgeTone.warning,
+                        icon: Icons.cloud_off_rounded,
+                      ),
                   ],
                 ),
                 const SizedBox(height: DmSpacing.lg),

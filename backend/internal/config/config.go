@@ -30,6 +30,11 @@ type Config struct {
 
 // Load reads configuration from environment variables with safe defaults.
 func Load() (Config, error) {
+	adminSecret := strings.TrimSpace(os.Getenv("ADMIN_SECRET"))
+	if adminSecret == "" {
+		adminSecret = strings.TrimSpace(os.Getenv("ADMIN_API_KEY"))
+	}
+
 	cfg := Config{
 		AppEnv:          getEnv("APP_ENV", "development"),
 		Port:            getEnv("PORT", "8080"),
@@ -46,7 +51,7 @@ func Load() (Config, error) {
 		ShutdownTimeout: getEnvDuration("SHUTDOWN_TIMEOUT", 15*time.Second),
 		AllowedOrigins:  getEnvCSV("CORS_ALLOWED_ORIGINS", []string{"*"}),
 		LogLevel:        getEnv("LOG_LEVEL", "info"),
-		AdminAPIKey:     strings.TrimSpace(os.Getenv("ADMIN_API_KEY")),
+		AdminAPIKey:     adminSecret,
 	}
 
 	if cfg.DatabaseURL == "" {

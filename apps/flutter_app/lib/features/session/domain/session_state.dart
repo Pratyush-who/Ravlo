@@ -119,6 +119,7 @@ class ChallengeSessionState {
     this.countdownSeconds = 3,
     this.validationStatus = 'pending',
     this.syncError,
+    this.isPractice = false,
   });
 
   final SessionPhase phase;
@@ -134,6 +135,7 @@ class ChallengeSessionState {
   final int countdownSeconds;
   final String validationStatus;
   final String? syncError;
+  final bool isPractice;
 
   bool get hasActiveAttempt =>
       attemptId != null &&

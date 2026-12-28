@@ -1,0 +1,53 @@
+{{define "content"}}
+<div class="row" style="justify-content:space-between;margin-bottom:16px;">
+  <h2 style="margin:0;">Analytics Overview (Installations)</h2>
+  <form method="get" action="/admin" class="row">
+    <input type="date" name="from" value="{{.Metrics.FromDate}}">
+    <input type="date" name="to" value="{{.Metrics.ToDate}}">
+    <button type="submit" class="primary">Apply</button>
+    <a href="/admin/metrics.csv?from={{.Metrics.FromDate}}&to={{.Metrics.ToDate}}"><button type="button">Export CSV</button></a>
+  </form>
+</div>
+
+<div class="grid">
+  <div class="card"><div class="label">Total Installations</div><div class="val">{{.Metrics.TotalInstallations}}</div></div>
+  <div class="card"><div class="label">DAU / WAU / MAU</div><div class="val">{{.Metrics.DAU}} / {{.Metrics.WAU}} / {{.Metrics.MAU}}</div></div>
+  <div class="card"><div class="label">Returning Installations</div><div class="val">{{.Metrics.ReturningInst}}</div></div>
+  <div class="card"><div class="label">Games Played</div><div class="val">{{.Metrics.TotalGamesPlayed}}</div></div>
+  <div class="card"><div class="label">Challenges Started / Done</div><div class="val">{{.Metrics.ChallengesStarted}} / {{.Metrics.ChallengesCompleted}}</div></div>
+  <div class="card"><div class="label">Attempts Started / Done</div><div class="val">{{.Metrics.AttemptsStarted}} / {{.Metrics.AttemptsCompleted}}</div></div>
+  <div class="card"><div class="label">Avg Score (Accepted)</div><div class="val">{{printf "%.1f" .Metrics.AvgScore}}</div></div>
+  <div class="card"><div class="label">Completion / Abandon</div><div class="val">{{printf "%.1f" .Metrics.CompletionRate}}% / {{printf "%.1f" .Metrics.AbandonmentRate}}%</div></div>
+  <div class="card"><div class="label">Avg Attempts / Inst</div><div class="val">{{printf "%.2f" .Metrics.AvgAttemptsPerInst}}</div></div>
+  <div class="card"><div class="label">D1 / D7 / D30 Retention</div><div class="val">{{printf "%.0f" .Metrics.Day1Retention}}% / {{printf "%.0f" .Metrics.Day7Retention}}% / {{printf "%.0f" .Metrics.Day30Retention}}%</div></div>
+  <div class="card"><div class="label">Offline Submissions</div><div class="val">{{.Metrics.OfflineSubmissions}}</div></div>
+  <div class="card"><div class="label">Sync Failures</div><div class="val">{{.Metrics.SyncFailures}}</div></div>
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0;">Games by Type</h3>
+  <table>
+    <thead><tr><th>Game</th><th>Slug</th><th>Plays</th><th>Avg Score (/20)</th></tr></thead>
+    <tbody>
+      {{range .Metrics.GamesByType}}
+      <tr><td>{{.Name}}</td><td><span class="badge">{{.Slug}}</span></td><td>{{.Plays}}</td><td>{{printf "%.1f" .AvgPts}}</td></tr>
+      {{end}}
+    </tbody>
+  </table>
+</div>
+
+<div class="grid">
+  <div class="card">
+    <h3 style="margin-top:0;">Platforms</h3>
+    <table><tbody>{{range .Metrics.Platforms}}<tr><td>{{.Label}}</td><td>{{.Count}}</td></tr>{{end}}</tbody></table>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0;">Share Initiations by Channel</h3>
+    <table><tbody>{{range .Metrics.ShareChannels}}<tr><td>{{.Label}}</td><td>{{.Count}}</td></tr>{{end}}</tbody></table>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0;">Score Distribution</h3>
+    <table><tbody>{{range .Metrics.ScoreBuckets}}<tr><td>{{.Label}}</td><td>{{.Count}}</td></tr>{{end}}</tbody></table>
+  </div>
+</div>
+{{end}}
