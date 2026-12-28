@@ -1,0 +1,44 @@
+{{define "content"}}
+<div class="row" style="justify-content:space-between;margin-bottom:16px;">
+  <h2 style="margin:0;">Daily Challenge Management</h2>
+  <form method="post" action="/admin/challenges/generate"><button type="submit" class="primary">Auto-generate Next 7 Days</button></form>
+</div>
+{{if .Message}}<div class="msg">{{.Message}}</div>{{end}}
+
+<div class="card">
+  <h3 style="margin-top:0;">Schedule Draft (5 Distinct Games)</h3>
+  <form method="post" action="/admin/challenges/draft" class="row">
+    <input type="date" name="challenge_date" required>
+    {{range $slot := (printf "12345" | printf "%s")}}{{end}}
+    <select name="game_1">{{range .Games}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+    <select name="game_2">{{range .Games}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+    <select name="game_3">{{range .Games}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+    <select name="game_4">{{range .Games}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+    <select name="game_5">{{range .Games}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+    <button type="submit" class="primary">Save Draft</button>
+  </form>
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0;">Upcoming & Historical Challenges</h3>
+  <table>
+    <thead><tr><th>Date (UTC)</th><th>Status</th><th>Games (Order 1–5)</th><th>Action</th></tr></thead>
+    <tbody>
+      {{range .Challenges}}
+      <tr>
+        <td>{{.ChallengeDate}}</td>
+        <td><span class="badge">{{.Status}}</span></td>
+        <td>{{range .Games}}{{.Position}}. {{.Name}} &nbsp;{{end}}</td>
+        <td>
+          {{if eq .Status "draft"}}
+            <form method="post" action="/admin/challenges/{{.ChallengeDate}}/publish"><button type="submit">Publish</button></form>
+          {{else}}
+            <span class="label">Immutable / Live</span>
+          {{end}}
+        </td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+</div>
+{{end}}

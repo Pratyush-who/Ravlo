@@ -1,6 +1,7 @@
 import 'package:daily_mind/core/config/app_config.dart';
 import 'package:daily_mind/core/network/api_client.dart';
 import 'package:daily_mind/core/persistence/local_store.dart';
+import 'package:daily_mind/core/persistence/token_vault.dart';
 import 'package:daily_mind/features/identity/domain/player_identity.dart';
 import 'package:uuid/uuid.dart';
 
@@ -9,14 +10,14 @@ class IdentityRepository {
     required this._localStore,
     required this._apiClient,
     required this._config,
-  });
+  }) : _tokenVault = TokenVault(fallbackStore: _localStore);
 
   final LocalStore _localStore;
   final ApiClient _apiClient;
   final AppConfig _config;
+  final TokenVault _tokenVault;
 
   static const _kInstallationIdKey = 'identity.installation_id';
-  static const _kTokenKey = 'identity.installation_token';
   static const _kDisplayNameKey = 'identity.display_name';
 
   Future<PlayerIdentity> loadLocalIdentity() async {
@@ -26,7 +27,7 @@ class IdentityRepository {
       await _localStore.writeString(_kInstallationIdKey, installationId);
     }
 
-    final token = await _localStore.readString(_kTokenKey);
+    final token = await _tokenVault.readToken();
     final displayName = await _localStore.readString(_kDisplayNameKey);
 
     return PlayerIdentity(
@@ -38,7 +39,6 @@ class IdentityRepository {
     );
   }
 
-  /// Registers a new installation if no server token exists, or verifies `/me`.
   Future<PlayerIdentity> syncWithServer(PlayerIdentity local) async {
     if (local.installationToken != null &&
         local.installationToken!.isNotEmpty) {
@@ -91,7 +91,7 @@ class IdentityRepository {
   Future<void> _persist(PlayerIdentity identity) async {
     await _localStore.writeString(_kInstallationIdKey, identity.installationId);
     if (identity.installationToken != null) {
-      await _localStore.writeString(_kTokenKey, identity.installationToken!);
+      await _tokenVault.writeToken(identity.installationToken!);
     }
     if (identity.displayName == null) {
       await _localStore.remove(_kDisplayNameKey);

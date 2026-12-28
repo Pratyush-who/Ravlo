@@ -4,11 +4,14 @@ import 'package:daily_mind/features/leaderboard/domain/leaderboard_entry.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 final leaderboardRepositoryProvider = Provider<LeaderboardRepository>((ref) {
-  return LeaderboardRepository(apiClient: ref.watch(apiClientProvider));
+  return LeaderboardRepository(
+    apiClient: ref.watch(apiClientProvider),
+    localStore: ref.watch(localStoreProvider),
+  );
 });
 
-final dailyLeaderboardProvider = FutureProvider<LeaderboardPage>((ref) async {
-  return ref.watch(leaderboardRepositoryProvider).fetchDailyLeaderboard();
+final dailyLeaderboardProvider = FutureProvider<CachedLeaderboardResult>((ref) async {
+  return ref.watch(leaderboardRepositoryProvider).fetchDailyWithCacheMeta();
 });
 
 final myDailyRankProvider = FutureProvider<MyRankSummary?>((ref) async {

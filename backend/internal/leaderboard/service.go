@@ -19,14 +19,13 @@ const (
 
 var ErrNotRanked = errors.New("installation has no accepted attempt for this date")
 
-// Entry represents a ranked installation on the daily leaderboard.
+// Entry represents a ranked player on the public daily leaderboard.
+// Internal installation_id and attempt_id are intentionally omitted from public JSON.
 // Equal scores share the same rank.
 type Entry struct {
 	Rank            int32     `json:"rank"`
-	InstallationID  uuid.UUID `json:"installation_id"`
 	DisplayName     string    `json:"display_name"`
 	IsAnonymous     bool      `json:"is_anonymous"`
-	AttemptID       uuid.UUID `json:"attempt_id"`
 	Score           int16     `json:"score"`
 	TotalDurationMs int32     `json:"total_duration_ms"`
 	AchievedAt      time.Time `json:"achieved_at"`
@@ -86,10 +85,8 @@ func (s *Service) GetDaily(ctx context.Context, date time.Time, limit, offset in
 		name, isAnon := formatDisplayName(r.DisplayName)
 		entries = append(entries, Entry{
 			Rank:            r.Rank,
-			InstallationID:  r.InstallationID,
 			DisplayName:     name,
 			IsAnonymous:     isAnon,
-			AttemptID:       r.AttemptID,
 			Score:           r.Score,
 			TotalDurationMs: r.TotalDurationMs,
 			AchievedAt:      r.AchievedAt.UTC(),
@@ -131,10 +128,8 @@ func (s *Service) GetInstallationRank(ctx context.Context, date time.Time, insta
 	name, isAnon := formatDisplayName(row.DisplayName)
 	entry := &Entry{
 		Rank:            row.Rank,
-		InstallationID:  row.InstallationID,
 		DisplayName:     name,
 		IsAnonymous:     isAnon,
-		AttemptID:       row.AttemptID,
 		Score:           row.Score,
 		TotalDurationMs: row.TotalDurationMs,
 		AchievedAt:      row.AchievedAt.UTC(),

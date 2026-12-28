@@ -16,10 +16,13 @@ class ChallengesRepository {
 
   static const _cacheNamespace = 'challenges';
 
+  /// Fetches today's challenge and opportunistically caches upcoming challenges.
   Future<DailyChallenge> fetchTodayChallenge() async {
     try {
       final data = await _apiClient.get('/api/v1/challenges/today');
       await _localStore.cacheJson(_cacheNamespace, 'today', jsonEncode(data));
+      // Best-effort cache of upcoming challenges for offline play.
+      _cacheUpcomingQuietly();
       return DailyChallenge.fromJson(data);
     } catch (_) {
       final cached = await _localStore.readCachedJson(_cacheNamespace, 'today');
@@ -28,6 +31,37 @@ class ChallengesRepository {
         return DailyChallenge.fromJson(decoded, isFromCache: true);
       }
       rethrow;
+    }
+  }
+
+  Future<void> _cacheUpcomingQuietly() async {
+    try {
+      final upcoming = await _apiClient.get(
+        '/api/v1/challenges/upcoming',
+        queryParameters: const {'days': 3},
+      );
+      await _localStore.cacheJson(
+        _cacheNamespace,
+        'upcoming',
+        jsonEncode(upcoming),
+      );
+    } catch (_) {
+      // Non-fatal offline cache warm-up.
+    }
+  }
+
+  Future<List<DailyChallenge>> readCachedUpcoming() async {
+    final raw = await _localStore.readCachedJson(_cacheNamespace, 'upcoming');
+    if (raw == null) return const [];
+    try {
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      final list = decoded['challenges'] as List<dynamic>? ?? const [];
+      return list
+          .whereType<Map<String, dynamic>>()
+          .map((c) => DailyChallenge.fromJson(c, isFromCache: true))
+          .toList(growable: false);
+    } catch (_) {
+      return const [];
     }
   }
 

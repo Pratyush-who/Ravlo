@@ -11,6 +11,23 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AdminAuditLog struct {
+	ID         uuid.UUID `json:"id"`
+	Actor      string    `json:"actor"`
+	Action     string    `json:"action"`
+	TargetType string    `json:"target_type"`
+	TargetID   string    `json:"target_id"`
+	Details    []byte    `json:"details"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+type AdminSession struct {
+	TokenHash string    `json:"token_hash"`
+	Actor     string    `json:"actor"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
 type AdminSetting struct {
 	Key         string    `json:"key"`
 	Value       []byte    `json:"value"`
@@ -19,14 +36,18 @@ type AdminSetting struct {
 }
 
 type AnalyticsEvent struct {
-	ID             uuid.UUID   `json:"id"`
-	InstallationID pgtype.UUID `json:"installation_id"`
-	EventName      string      `json:"event_name"`
-	Properties     []byte      `json:"properties"`
-	Platform       string      `json:"platform"`
-	AppVersion     string      `json:"app_version"`
-	OccurredAt     time.Time   `json:"occurred_at"`
-	CreatedAt      time.Time   `json:"created_at"`
+	ID               uuid.UUID   `json:"id"`
+	InstallationID   pgtype.UUID `json:"installation_id"`
+	EventName        string      `json:"event_name"`
+	Properties       []byte      `json:"properties"`
+	Platform         string      `json:"platform"`
+	AppVersion       string      `json:"app_version"`
+	OccurredAt       time.Time   `json:"occurred_at"`
+	CreatedAt        time.Time   `json:"created_at"`
+	EventID          *string     `json:"event_id"`
+	DailyChallengeID pgtype.UUID `json:"daily_challenge_id"`
+	GameID           pgtype.UUID `json:"game_id"`
+	ReceivedAt       time.Time   `json:"received_at"`
 }
 
 type Attempt struct {
@@ -71,6 +92,21 @@ type DailyChallengeGame struct {
 	ConfigVersion    int32     `json:"config_version"`
 	Config           []byte    `json:"config"`
 	CreatedAt        time.Time `json:"created_at"`
+}
+
+type DailyMetricAggregate struct {
+	MetricDate          time.Time      `json:"metric_date"`
+	ActiveInstallations int32          `json:"active_installations"`
+	ChallengesStarted   int32          `json:"challenges_started"`
+	ChallengesCompleted int32          `json:"challenges_completed"`
+	AttemptsStarted     int32          `json:"attempts_started"`
+	AttemptsCompleted   int32          `json:"attempts_completed"`
+	GamesPlayed         int32          `json:"games_played"`
+	AvgScore            pgtype.Numeric `json:"avg_score"`
+	SharesInitiated     int32          `json:"shares_initiated"`
+	OfflineSubmissions  int32          `json:"offline_submissions"`
+	SyncFailures        int32          `json:"sync_failures"`
+	UpdatedAt           time.Time      `json:"updated_at"`
 }
 
 type Game struct {
@@ -124,4 +160,6 @@ type LeaderboardEntry struct {
 	TotalDurationMs     int32     `json:"total_duration_ms"`
 	AchievedAt          time.Time `json:"achieved_at"`
 	UpdatedAt           time.Time `json:"updated_at"`
+	IsHidden            bool      `json:"is_hidden"`
+	HiddenReason        *string   `json:"hidden_reason"`
 }

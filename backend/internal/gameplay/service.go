@@ -26,6 +26,17 @@ var (
 	ErrDuplicateGameResult  = errors.New("duplicate game_id in submission")
 	ErrInvalidDuration      = errors.New("duration_ms must be >= 0")
 	ErrChallengeNotPlayable = errors.New("challenge is not open for gameplay")
+	ErrFutureChallenge      = errors.New("cannot submit attempts for a future UTC challenge date")
+	ErrChallengeExpired     = errors.New("late submission window (48 hours) has expired for this challenge date")
+)
+
+const (
+	// LateSubmissionWindow allows previously cached offline attempts to sync
+	// up to 48 hours after the end of their UTC challenge date.
+	LateSubmissionWindow = 48 * time.Hour
+
+	// MaxClockSkewAhead flags client timestamps reported significantly in the future.
+	MaxClockSkewAhead = 10 * time.Minute
 )
 
 type GameResultInput struct {
@@ -198,7 +209,18 @@ func (s *Service) SubmitAttempt(ctx context.Context, inst identity.Installation,
 		return Attempt{}, false, ErrInvalidResultCount
 	}
 
-	dc, err := s.challenges.GetOrCreatePublished(ctx, input.ChallengeDate)
+	nowUTC := time.Now().UTC()
+	challengeDay := challenges.NormalizeUTCDate(input.ChallengeDate)
+	todayUTC := challenges.NormalizeUTCDate(nowUTC)
+	if challengeDay.After(todayUTC) {
+		return Attempt{}, false, ErrFutureChallenge
+	}
+	deadline := challengeDay.Add(24*time.Hour + LateSubmissionWindow)
+	if nowUTC.After(deadline) {
+		return Attempt{}, false, ErrChallengeExpired
+	}
+
+	dc, err := s.challenges.GetOrCreatePublished(ctx, challengeDay)
 	if err != nil {
 		return Attempt{}, false, err
 	}
@@ -380,6 +402,13 @@ func (s *Service) SubmitAttempt(ctx context.Context, inst identity.Installation,
 
 	if input.ClientReportedScore != nil && *input.ClientReportedScore != totalScore {
 		attemptFlags = append(attemptFlags, "client_total_mismatch")
+	}
+
+	if input.StartedAt != nil {
+		startedUTC := input.StartedAt.UTC()
+		if startedUTC.After(nowUTC.Add(MaxClockSkewAhead)) || startedUTC.Before(challengeDay.Add(-MaxClockSkewAhead)) {
+			attemptFlags = append(attemptFlags, "clock_skew_detected")
+		}
 	}
 
 	status := "completed"

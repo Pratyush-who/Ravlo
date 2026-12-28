@@ -9,7 +9,9 @@ import (
 
 	"github.com/dailymind/backend/internal/challenges"
 	"github.com/dailymind/backend/internal/httpapi"
+	"github.com/dailymind/backend/internal/identity"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 const AdminKeyHeader = "X-Admin-Key"
@@ -17,13 +19,15 @@ const AdminKeyHeader = "X-Admin-Key"
 type Handler struct {
 	service       *Service
 	challengesSvc *challenges.Service
+	identitySvc   *identity.Service
 	apiKey        string
 }
 
-func NewHandler(service *Service, challengesSvc *challenges.Service, apiKey string) *Handler {
+func NewHandler(service *Service, challengesSvc *challenges.Service, identitySvc *identity.Service, apiKey string) *Handler {
 	return &Handler{
 		service:       service,
 		challengesSvc: challengesSvc,
+		identitySvc:   identitySvc,
 		apiKey:        apiKey,
 	}
 }
@@ -119,4 +123,28 @@ func (h *Handler) PublishChallenge(w http.ResponseWriter, r *http.Request) {
 	}
 
 	httpapi.WriteJSON(w, r, http.StatusOK, ch)
+}
+
+type moderateDisplayNameRequest struct {
+	DisplayName *string `json:"display_name"`
+}
+
+// ModerateDisplayName allows admins to clear or replace an inappropriate display name.
+func (h *Handler) ModerateDisplayName(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(strings.TrimSpace(chi.URLParam(r, "id")))
+	if err != nil {
+		httpapi.WriteError(w, r, http.StatusBadRequest, "invalid_id", "id must be a valid UUID.")
+		return
+	}
+	var req moderateDisplayNameRequest
+	if err := httpapi.DecodeJSON(r, &req); err != nil {
+		httpapi.WriteError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	updated, err := h.identitySvc.UpdateDisplayName(r.Context(), id, req.DisplayName)
+	if err != nil {
+		httpapi.WriteError(w, r, http.StatusBadRequest, "moderation_failed", err.Error())
+		return
+	}
+	httpapi.WriteJSON(w, r, http.StatusOK, updated)
 }

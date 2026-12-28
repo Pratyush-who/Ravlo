@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -145,6 +146,13 @@ func generateToken() (raw string, hash string, err error) {
 	return raw, HashToken(raw), nil
 }
 
+var (
+	allowedNamePattern = regexp.MustCompile(`^[\p{L}\p{N} _.\-]+$`)
+	blockedNameTerms   = []string{
+		"fuck", "shit", "bitch", "asshole", "bastard", "dick", "cunt", "nigger", "faggot", "slut", "whore",
+	}
+)
+
 func normalizeDisplayName(raw *string) (*string, error) {
 	if raw == nil {
 		return nil, nil
@@ -156,6 +164,15 @@ func normalizeDisplayName(raw *string) (*string, error) {
 	length := utf8.RuneCountInString(trimmed)
 	if length < 1 || length > 40 {
 		return nil, ErrInvalidDisplayName
+	}
+	if !allowedNamePattern.MatchString(trimmed) {
+		return nil, errors.New("display_name may only contain letters, numbers, spaces, hyphens, underscores, and periods")
+	}
+	lower := strings.ToLower(trimmed)
+	for _, term := range blockedNameTerms {
+		if strings.Contains(lower, term) {
+			return nil, errors.New("display_name contains disallowed language")
+		}
 	}
 	return &trimmed, nil
 }

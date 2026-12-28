@@ -55,10 +55,35 @@ class TodayScreen extends ConsumerWidget {
         child: challengeAsync.when(
           loading: () =>
               const DmLoadingView(message: 'Loading today\'s challenge...'),
-          error: (err, _) => DmErrorView(
-            title: 'Challenge unavailable',
-            message: err.toString(),
-            onRetry: () => ref.invalidate(todayChallengeProvider),
+          error: (err, _) => Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DmErrorView(
+                  title: 'No cached challenge available',
+                  message: err.toString(),
+                  onRetry: () => ref.invalidate(todayChallengeProvider),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: DmSpacing.xl),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 420),
+                    child: DmButton(
+                      label: 'Start Offline Practice (Unranked)',
+                      variant: DmButtonVariant.secondary,
+                      icon: Icons.offline_bolt_outlined,
+                      expand: true,
+                      onPressed: () {
+                        ref
+                            .read(challengeSessionProvider.notifier)
+                            .startOfflinePractice();
+                        context.push('/session/instructions');
+                      },
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
           data: (challenge) => _TodayContent(
             challenge: challenge,

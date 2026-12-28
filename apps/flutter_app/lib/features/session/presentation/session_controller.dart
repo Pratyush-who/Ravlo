@@ -2,7 +2,10 @@ import 'dart:async';
 
 import 'package:daily_mind/core/errors/app_exception.dart';
 import 'package:daily_mind/core/providers/core_providers.dart';
+import 'package:daily_mind/core/sync/sync_operation.dart';
+import 'package:daily_mind/core/sync/sync_queue_service.dart';
 import 'package:daily_mind/features/challenges/domain/daily_challenge.dart';
+import 'package:daily_mind/features/challenges/domain/mini_game.dart';
 import 'package:daily_mind/features/games/game_registry.dart';
 import 'package:daily_mind/features/session/data/session_repository.dart';
 import 'package:daily_mind/features/session/domain/game_host.dart';
@@ -86,6 +89,77 @@ class ChallengeSessionController extends Notifier<ChallengeSessionState> {
     return true;
   }
 
+  /// Launches a clearly labeled local-only offline practice run when no daily
+  /// challenge is cached. Never submits to the backend or leaderboard.
+  void startOfflinePractice() {
+    final today = DateTime.now().toUtc().toIso8601String().substring(0, 10);
+    final seedBase = 'practice-$today';
+    final practiceGames = [
+      MiniGame(
+        id: 'practice-perfect-circle',
+        slug: 'perfect-circle',
+        name: 'Perfect Circle',
+        category: 'precision',
+        description: 'Draw the most accurate freehand circle.',
+        maxScore: 20,
+        position: 1,
+        gameSeed: '$seedBase-1',
+      ),
+      MiniGame(
+        id: 'practice-reflex-tap',
+        slug: 'reflex-tap',
+        name: 'Reflex Tap',
+        category: 'reaction',
+        description: 'Tap immediately when the target cue flips.',
+        maxScore: 20,
+        position: 2,
+        gameSeed: '$seedBase-2',
+      ),
+      MiniGame(
+        id: 'practice-count',
+        slug: 'count',
+        name: 'Count',
+        category: 'perception',
+        description: 'Estimate the exact number of flashed dots.',
+        maxScore: 20,
+        position: 3,
+        gameSeed: '$seedBase-3',
+      ),
+      MiniGame(
+        id: 'practice-angle',
+        slug: 'angle',
+        name: 'Angle',
+        category: 'spatial',
+        description: 'Estimate the angle between two rays.',
+        maxScore: 20,
+        position: 4,
+        gameSeed: '$seedBase-4',
+      ),
+      MiniGame(
+        id: 'practice-mental-rotation',
+        slug: 'mental-rotation',
+        name: 'Mental Rotation',
+        category: 'spatial',
+        description: 'Pick the rotated copy of the reference shape.',
+        maxScore: 20,
+        position: 5,
+        gameSeed: '$seedBase-5',
+      ),
+    ];
+
+    state = ChallengeSessionState(
+      phase: SessionPhase.instructions,
+      challengeDate: today,
+      challengeId: 'offline-practice',
+      attemptId: 'practice-${const Uuid().v4()}',
+      attemptNumber: 0,
+      games: practiceGames,
+      currentGameIndex: 0,
+      completedResults: const [],
+      isPractice: true,
+    );
+  }
+
   /// Transitions from instructions -> 3..2..1 countdown -> playing.
   void beginCountdown() {
     _countdownTimer?.cancel();
@@ -147,6 +221,14 @@ class ChallengeSessionController extends Notifier<ChallengeSessionState> {
   }
 
   Future<void> _finalizeAndSync() async {
+    if (state.isPractice) {
+      state = state.copyWith(
+        phase: SessionPhase.challengeCompleted,
+        validationStatus: 'practice',
+      );
+      return;
+    }
+
     final repo = ref.read(sessionRepositoryProvider);
     final completed = state.copyWith(
       phase: SessionPhase.challengeCompleted,
@@ -171,6 +253,30 @@ class ChallengeSessionController extends Notifier<ChallengeSessionState> {
         isLocalPending: true,
       ),
     );
+
+    // Enqueue durably into the sync queue for idempotent replay.
+    if (completed.idempotencyKey != null && completed.idempotencyKey!.isNotEmpty) {
+      await ref.read(syncQueueServiceProvider).enqueue(
+        type: SyncOperationType.attemptSubmit,
+        idempotencyKey: completed.idempotencyKey!,
+        payload: {
+          'attempt_id': completed.attemptId,
+          'challenge_date': completed.challengeDate,
+          'idempotency_key': completed.idempotencyKey,
+          'client_reported_score': completed.totalScore,
+          'started_at': completed.startedAt,
+          'results': completed.completedResults
+              .map((r) => {
+                    'game_id': r.gameId,
+                    'client_score': r.score,
+                    'duration_ms': r.durationMs,
+                    'evidence': r.evidence,
+                  })
+              .toList(growable: false),
+        },
+      );
+      ref.invalidate(pendingSyncCountProvider);
+    }
 
     await syncPendingAttempt();
   }

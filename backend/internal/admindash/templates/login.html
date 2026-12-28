@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Daily Mind Admin Login</title>
+  <style>
+    body { margin:0; min-height:100vh; display:grid; place-items:center; background:#06090f; color:#f1f5fb; font-family:system-ui,-apple-system,sans-serif; }
+    form { width:340px; padding:28px; background:#0c121d; border:1px solid #1e2a3f; border-radius:16px; }
+    h1 { margin:0 0 8px; font-size:20px; }
+    p { margin:0 0 18px; color:#8c9db8; font-size:13px; }
+    input { width:100%; padding:10px 12px; margin-bottom:12px; border-radius:8px; border:1px solid #1e2a3f; background:#121a28; color:#f1f5fb; box-sizing:border-box; }
+    button { width:100%; padding:10px; border-radius:8px; border:0; background:#2b7fff; color:#fff; font-weight:600; cursor:pointer; }
+    .err { color:#ef5a6f; font-size:13px; margin-bottom:10px; }
+  </style>
+</head>
+<body>
+  <form method="post" action="/admin/login">
+    <h1>Daily Mind Admin</h1>
+    <p>Private server-side access. Public players never see this page.</p>
+    {{if .Error}}<div class="err">{{.Error}}</div>{{end}}
+    <input type="password" name="secret" placeholder="ADMIN_API_KEY" required autofocus>
+    <button type="submit">Sign In</button>
+  </form>
+</body>
+</html>

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dailymind/backend/internal/admin"
+	"github.com/dailymind/backend/internal/admindash"
 	"github.com/dailymind/backend/internal/analytics"
 	"github.com/dailymind/backend/internal/challenges"
 	"github.com/dailymind/backend/internal/config"
@@ -52,8 +53,9 @@ func main() {
 	challengesSvc := challenges.NewService(pool, queries)
 	gameplaySvc := gameplay.NewService(pool, queries, challengesSvc)
 	leaderboardSvc := leaderboard.NewService(queries)
-	analyticsSvc := analytics.NewService(queries)
+	analyticsSvc := analytics.NewService(pool)
 	adminSvc := admin.NewService(queries)
+	dashSvc := admindash.NewService(pool, challengesSvc)
 
 	// HTTP handlers
 	identityHandler := identity.NewHandler(identitySvc)
@@ -61,7 +63,15 @@ func main() {
 	gameplayHandler := gameplay.NewHandler(gameplaySvc, identitySvc)
 	leaderboardHandler := leaderboard.NewHandler(leaderboardSvc, identitySvc)
 	analyticsHandler := analytics.NewHandler(analyticsSvc, identitySvc)
-	adminHandler := admin.NewHandler(adminSvc, challengesSvc, cfg.AdminAPIKey)
+	adminHandler := admin.NewHandler(adminSvc, challengesSvc, identitySvc, cfg.AdminAPIKey)
+	dashHandler := admindash.NewHandler(dashSvc, challengesSvc, identitySvc, cfg.AdminAPIKey, cfg.IsProduction())
+
+	// Start transaction-safe daily challenge scheduler (on-demand generation remains active as fallback).
+	go challengesSvc.RunScheduler(ctx, logger, 6*time.Hour, 7)
+
+	registerLimiter := httpapi.NewRateLimiter(20, 10)
+	submitLimiter := httpapi.NewRateLimiter(60, 20)
+	adminLimiter := httpapi.NewRateLimiter(30, 15)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
@@ -102,6 +112,27 @@ func main() {
 	r.Get("/healthz", healthHandler)
 	r.Get("/readyz", readyHandler)
 
+	// Private server-side Go HTML admin dashboard (separate from Flutter app)
+	r.Route("/admin", func(adm chi.Router) {
+		adm.Use(adminLimiter.Middleware)
+		adm.Get("/login", dashHandler.LoginPage)
+		adm.Post("/login", dashHandler.LoginSubmit)
+		adm.Post("/logout", dashHandler.Logout)
+
+		adm.Group(func(prot chi.Router) {
+			prot.Use(dashHandler.RequireSession)
+			prot.Get("/", dashHandler.Overview)
+			prot.Get("/metrics.csv", dashHandler.ExportCSV)
+			prot.Get("/challenges", dashHandler.ChallengesPage)
+			prot.Post("/challenges/draft", dashHandler.SaveChallengeDraft)
+			prot.Post("/challenges/generate", dashHandler.GenerateUpcomingAction)
+			prot.Post("/challenges/{date}/publish", dashHandler.PublishChallengeAction)
+			prot.Get("/moderation", dashHandler.ModerationPage)
+			prot.Post("/moderation/visibility", dashHandler.ToggleHideEntry)
+			prot.Post("/moderation/clear-name", dashHandler.ClearDisplayName)
+		})
+	})
+
 	// Versioned REST API under /api/v1
 	r.Route("/api/v1", func(v1 chi.Router) {
 		v1.Get("/health", healthHandler)
@@ -109,7 +140,7 @@ func main() {
 
 		// Anonymous installation identity (hashed token, no user login)
 		v1.Route("/installations", func(ir chi.Router) {
-			ir.Post("/", identityHandler.Register)
+			ir.With(registerLimiter.Middleware).Post("/", identityHandler.Register)
 			ir.Get("/me", identityHandler.GetMe)
 			ir.Patch("/me/display-name", identityHandler.UpdateDisplayName)
 		})
@@ -124,8 +155,8 @@ func main() {
 
 		// Attempts (max 3/day, transaction-safe, idempotent, offline UUID supported)
 		v1.Route("/attempts", func(ar chi.Router) {
-			ar.Post("/start", gameplayHandler.StartAttempt)
-			ar.Post("/submit", gameplayHandler.SubmitAttempt)
+			ar.With(submitLimiter.Middleware).Post("/start", gameplayHandler.StartAttempt)
+			ar.With(submitLimiter.Middleware).Post("/submit", gameplayHandler.SubmitAttempt)
 			ar.Get("/history", gameplayHandler.ListHistory)
 		})
 
@@ -135,15 +166,18 @@ func main() {
 			lr.Get("/daily/me", leaderboardHandler.GetMyRank)
 		})
 
-		// Analytics event ingestion
+		// Analytics event ingestion (single & deduplicated batch)
 		v1.Post("/analytics/events", analyticsHandler.Record)
+		v1.Post("/analytics/events/batch", analyticsHandler.RecordBatch)
 
 		// Operational admin endpoints (key-protected, not player auth)
 		v1.Route("/admin", func(adm chi.Router) {
+			adm.Use(adminLimiter.Middleware)
 			adm.Use(adminHandler.RequireAdminKey)
 			adm.Get("/summary", adminHandler.GetSummary)
 			adm.Post("/challenges/generate", adminHandler.GenerateUpcomingChallenges)
 			adm.Post("/challenges/{date}/publish", adminHandler.PublishChallenge)
+			adm.Patch("/installations/{id}/display-name", adminHandler.ModerateDisplayName)
 		})
 	})
 

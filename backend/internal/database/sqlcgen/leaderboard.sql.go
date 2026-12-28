@@ -16,7 +16,7 @@ const countDailyLeaderboardEntries = `-- name: CountDailyLeaderboardEntries :one
 SELECT COUNT(*)::int AS total_players
 FROM leaderboard_entries le
 INNER JOIN daily_challenges dc ON dc.id = le.daily_challenge_id
-WHERE dc.challenge_date = $1
+WHERE dc.challenge_date = $1 AND le.is_hidden = FALSE
 `
 
 func (q *Queries) CountDailyLeaderboardEntries(ctx context.Context, challengeDate time.Time) (int32, error) {
@@ -38,7 +38,7 @@ SELECT
 FROM leaderboard_entries le
 INNER JOIN daily_challenges dc ON dc.id = le.daily_challenge_id
 INNER JOIN installations i ON i.id = le.installation_id
-WHERE dc.challenge_date = $1
+WHERE dc.challenge_date = $1 AND le.is_hidden = FALSE
 ORDER BY le.score DESC, le.total_duration_ms ASC, le.achieved_at ASC
 LIMIT $2 OFFSET $3
 `
@@ -100,7 +100,7 @@ WITH ranked AS (
     FROM leaderboard_entries le
     INNER JOIN daily_challenges dc ON dc.id = le.daily_challenge_id
     INNER JOIN installations i ON i.id = le.installation_id
-    WHERE dc.challenge_date = $1
+    WHERE dc.challenge_date = $1 AND le.is_hidden = FALSE
 )
 SELECT rank, installation_id, display_name, attempt_id, score, total_duration_ms, achieved_at
 FROM ranked

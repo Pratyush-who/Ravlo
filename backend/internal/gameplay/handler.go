@@ -175,8 +175,11 @@ func writeGameplayError(w http.ResponseWriter, r *http.Request, err error) {
 		errors.Is(err, ErrInvalidResultCount),
 		errors.Is(err, ErrGameNotInChallenge),
 		errors.Is(err, ErrDuplicateGameResult),
-		errors.Is(err, ErrInvalidDuration):
+		errors.Is(err, ErrInvalidDuration),
+		errors.Is(err, ErrFutureChallenge):
 		httpapi.WriteError(w, r, http.StatusBadRequest, "validation_error", err.Error())
+	case errors.Is(err, ErrChallengeExpired):
+		httpapi.WriteError(w, r, http.StatusGone, "challenge_expired", err.Error())
 	default:
 		httpapi.WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to process gameplay request.")
 	}
