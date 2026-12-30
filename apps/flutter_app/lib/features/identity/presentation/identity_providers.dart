@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:daily_mind/core/errors/app_exception.dart';
 import 'package:daily_mind/core/providers/core_providers.dart';
 import 'package:daily_mind/features/identity/data/identity_repository.dart';
@@ -21,14 +23,25 @@ class IdentityController extends AsyncNotifier<PlayerIdentity> {
         .read(installationTokenHolderProvider.notifier)
         .setToken(local.installationToken);
 
+    // Never block app startup on the network. Sync silently in the background.
+    unawaited(_syncInBackground(repo, local));
+    return local;
+  }
+
+  Future<void> _syncInBackground(
+    IdentityRepository repo,
+    PlayerIdentity local,
+  ) async {
     try {
       final remote = await repo.syncWithServer(local);
       ref
           .read(installationTokenHolderProvider.notifier)
           .setToken(remote.installationToken);
-      return remote;
+      state = AsyncData(remote);
     } on AppException {
-      return local;
+      // Stay offline quietly; local identity continues working.
+    } catch (_) {
+      // Ignore background network errors on cold start.
     }
   }
 
@@ -38,15 +51,16 @@ class IdentityController extends AsyncNotifier<PlayerIdentity> {
       ref.invalidateSelf();
       return;
     }
-    state = const AsyncLoading();
-    state = await AsyncValue.guard(() async {
+    try {
       final repo = ref.read(identityRepositoryProvider);
       final remote = await repo.syncWithServer(current);
       ref
           .read(installationTokenHolderProvider.notifier)
           .setToken(remote.installationToken);
-      return remote;
-    });
+      state = AsyncData(remote);
+    } on AppException {
+      // Keep local identity intact when offline.
+    }
   }
 
   Future<void> updateDisplayName(String? displayName) async {

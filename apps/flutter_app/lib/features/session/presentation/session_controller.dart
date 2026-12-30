@@ -7,6 +7,7 @@ import 'package:daily_mind/core/sync/sync_queue_service.dart';
 import 'package:daily_mind/features/challenges/domain/daily_challenge.dart';
 import 'package:daily_mind/features/challenges/domain/mini_game.dart';
 import 'package:daily_mind/features/games/game_registry.dart';
+import 'package:daily_mind/features/games/local_catalog.dart';
 import 'package:daily_mind/features/session/data/session_repository.dart';
 import 'package:daily_mind/features/session/domain/game_host.dart';
 import 'package:daily_mind/features/session/domain/session_state.dart';
@@ -93,67 +94,46 @@ class ChallengeSessionController extends Notifier<ChallengeSessionState> {
   /// challenge is cached. Never submits to the backend or leaderboard.
   void startOfflinePractice() {
     final today = DateTime.now().toUtc().toIso8601String().substring(0, 10);
-    final seedBase = 'practice-$today';
-    final practiceGames = [
-      MiniGame(
-        id: 'practice-perfect-circle',
-        slug: 'perfect-circle',
-        name: 'Perfect Circle',
-        category: 'precision',
-        description: 'Draw the most accurate freehand circle.',
-        maxScore: 20,
-        position: 1,
-        gameSeed: '$seedBase-1',
-      ),
-      MiniGame(
-        id: 'practice-reflex-tap',
-        slug: 'reflex-tap',
-        name: 'Reflex Tap',
-        category: 'reaction',
-        description: 'Tap immediately when the target cue flips.',
-        maxScore: 20,
-        position: 2,
-        gameSeed: '$seedBase-2',
-      ),
-      MiniGame(
-        id: 'practice-count',
-        slug: 'count',
-        name: 'Count',
-        category: 'perception',
-        description: 'Estimate the exact number of flashed dots.',
-        maxScore: 20,
-        position: 3,
-        gameSeed: '$seedBase-3',
-      ),
-      MiniGame(
-        id: 'practice-angle',
-        slug: 'angle',
-        name: 'Angle',
-        category: 'spatial',
-        description: 'Estimate the angle between two rays.',
-        maxScore: 20,
-        position: 4,
-        gameSeed: '$seedBase-4',
-      ),
-      MiniGame(
-        id: 'practice-mental-rotation',
-        slug: 'mental-rotation',
-        name: 'Mental Rotation',
-        category: 'spatial',
-        description: 'Pick the rotated copy of the reference shape.',
-        maxScore: 20,
-        position: 5,
-        gameSeed: '$seedBase-5',
-      ),
-    ];
-
     state = ChallengeSessionState(
       phase: SessionPhase.instructions,
       challengeDate: today,
       challengeId: 'offline-practice',
       attemptId: 'practice-${const Uuid().v4()}',
       attemptNumber: 0,
-      games: practiceGames,
+      games: buildOfflinePracticeSet(today),
+      currentGameIndex: 0,
+      completedResults: const [],
+      isPractice: true,
+    );
+  }
+
+  /// Launches a single mini-game directly in unranked quick-play mode.
+  void startSingleGamePractice(MiniGame game) {
+    final today = DateTime.now().toUtc().toIso8601String().substring(0, 10);
+    final seed = game.gameSeed.isNotEmpty
+        ? game.gameSeed
+        : 'quick-${game.slug}-$today-${DateTime.now().millisecondsSinceEpoch}';
+    state = ChallengeSessionState(
+      phase: SessionPhase.instructions,
+      challengeDate: today,
+      challengeId: 'quick-play',
+      attemptId: 'quick-${const Uuid().v4()}',
+      attemptNumber: 0,
+      games: [
+        MiniGame(
+          id: game.id,
+          slug: game.slug,
+          name: game.name,
+          category: game.category,
+          description: game.description,
+          maxScore: game.maxScore,
+          position: 1,
+          gameSeed: seed,
+          configVersion: game.configVersion,
+          config: game.config,
+          sortOrder: game.sortOrder,
+        ),
+      ],
       currentGameIndex: 0,
       completedResults: const [],
       isPractice: true,

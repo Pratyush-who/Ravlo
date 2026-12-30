@@ -33,11 +33,13 @@ class InstructionsScreen extends ConsumerWidget {
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(
-          icon: const Icon(Icons.close),
+          icon: const Icon(Icons.arrow_back_rounded),
           onPressed: () => context.go('/today'),
         ),
         title: Text(
-          'Game ${session.currentGameIndex + 1} of ${session.games.length}',
+          session.games.length == 1
+              ? 'Quick Play'
+              : 'Game ${session.currentGameIndex + 1} of ${session.games.length}',
           style: theme.textTheme.titleMedium,
         ),
       ),

@@ -1,6 +1,5 @@
 import 'package:daily_mind/core/design_system/tokens.dart';
 import 'package:daily_mind/core/design_system/widgets/dm_button.dart';
-import 'package:daily_mind/core/design_system/widgets/dm_card.dart';
 import 'package:daily_mind/core/providers/core_providers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,25 +18,19 @@ class _IntroScreenState extends ConsumerState<IntroScreen> {
 
   static const _slides = [
     (
-      icon: Icons.grid_view_rounded,
-      eyebrow: 'DAILY ROTATION',
-      title: 'Five games selected every UTC day',
+      title: 'Five games every day',
       body:
-          'Each day pulls 5 distinct challenges from a catalog of 10 perception, precision, memory, and rhythm tests. Every game is worth 20 points for a total of 100.',
+          'Each UTC day picks 5 perception, precision, memory, and rhythm games from 10. 20 points each, 100 max.',
     ),
     (
-      icon: Icons.repeat_rounded,
-      eyebrow: 'THREE ATTEMPTS',
-      title: 'Refine your score up to three times',
+      title: 'Three attempts',
       body:
-          'You get up to 3 complete attempts per daily challenge. Only your highest server-accepted completed attempt counts toward the leaderboard.',
+          'Play up to 3 times a day. Only your highest accepted attempt hits the daily leaderboard.',
     ),
     (
-      icon: Icons.shield_outlined,
-      eyebrow: 'NO ACCOUNTS',
-      title: 'Anonymous by design',
+      title: 'No accounts',
       body:
-          'No email, password, or signup. Your device uses a secure anonymous installation token. Progress is saved locally so offline play stays intact until synced.',
+          'Zero signups, emails, or passwords. Works offline and syncs automatically when you reconnect.',
     ),
   ];
 
@@ -63,7 +56,7 @@ class _IntroScreenState extends ConsumerState<IntroScreen> {
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
+            constraints: const BoxConstraints(maxWidth: 460),
             child: Padding(
               padding: const EdgeInsets.all(DmSpacing.xl),
               child: Column(
@@ -72,11 +65,22 @@ class _IntroScreenState extends ConsumerState<IntroScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'Daily Mind',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          color: DmColors.textSecondary,
-                        ),
+                      const Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 5,
+                            backgroundColor: DmColors.accent,
+                          ),
+                          SizedBox(width: 8),
+                          Text(
+                            'Daily Mind',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                              color: DmColors.textPrimary,
+                            ),
+                          ),
+                        ],
                       ),
                       TextButton(
                         onPressed: _finish,
@@ -89,74 +93,59 @@ class _IntroScreenState extends ConsumerState<IntroScreen> {
                   ),
                   const Spacer(),
                   SizedBox(
-                    height: 300,
+                    height: 180,
                     child: PageView.builder(
                       controller: _pageController,
                       onPageChanged: (idx) => setState(() => _step = idx),
                       itemCount: _slides.length,
                       itemBuilder: (context, index) {
                         final slide = _slides[index];
-                        return DmCard(
-                          padding: const EdgeInsets.all(DmSpacing.xxl),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Container(
-                                width: 48,
-                                height: 48,
-                                decoration: BoxDecoration(
-                                  color: DmColors.accentMuted,
-                                  borderRadius:
-                                      BorderRadius.circular(DmRadius.md),
-                                  border: Border.all(
-                                    color:
-                                        DmColors.accent.withValues(alpha: 0.35),
-                                  ),
-                                ),
-                                child: Icon(
-                                  slide.icon,
-                                  color: DmColors.accentBright,
-                                  size: 24,
-                                ),
+                        return Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '0${index + 1}',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: DmColors.accentBright,
                               ),
-                              const SizedBox(height: DmSpacing.xl),
-                              Text(
-                                slide.eyebrow,
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: DmColors.accentBright,
-                                  letterSpacing: 1.0,
-                                ),
+                            ),
+                            const SizedBox(height: DmSpacing.sm),
+                            Text(
+                              slide.title,
+                              style: theme.textTheme.displaySmall?.copyWith(
+                                fontSize: 32,
+                                letterSpacing: -0.8,
                               ),
-                              const SizedBox(height: DmSpacing.sm),
-                              Text(
-                                slide.title,
-                                style: theme.textTheme.headlineSmall,
+                            ),
+                            const SizedBox(height: DmSpacing.md),
+                            Text(
+                              slide.body,
+                              style: theme.textTheme.bodyLarge?.copyWith(
+                                color: DmColors.textSecondary,
+                                height: 1.5,
                               ),
-                              const SizedBox(height: DmSpacing.md),
-                              Text(
-                                slide.body,
-                                style: theme.textTheme.bodyMedium,
-                              ),
-                            ],
-                          ),
+                            ),
+                          ],
                         );
                       },
                     ),
                   ),
                   const SizedBox(height: DmSpacing.xl),
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       for (var i = 0; i < _slides.length; i++)
                         AnimatedContainer(
                           duration: DmDurations.fast,
-                          margin: const EdgeInsets.symmetric(horizontal: 4),
-                          width: i == _step ? 24 : 6,
-                          height: 6,
+                          margin: const EdgeInsets.only(right: 6),
+                          width: i == _step ? 22 : 6,
+                          height: 4,
                           decoration: BoxDecoration(
-                            color:
-                                i == _step ? DmColors.accent : DmColors.border,
+                            color: i == _step
+                                ? DmColors.textPrimary
+                                : DmColors.borderStrong,
                             borderRadius: BorderRadius.circular(DmRadius.pill),
                           ),
                         ),
@@ -164,7 +153,7 @@ class _IntroScreenState extends ConsumerState<IntroScreen> {
                   ),
                   const Spacer(),
                   DmButton(
-                    label: isLast ? 'Enter Daily Mind' : 'Continue',
+                    label: isLast ? 'Start Playing' : 'Continue',
                     expand: true,
                     onPressed: () {
                       if (isLast) {

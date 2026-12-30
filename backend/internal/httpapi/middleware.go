@@ -19,6 +19,14 @@ func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 
 			next.ServeHTTP(ww, r)
 
+			// Skip noisy healthy probe logs from Docker/Render healthchecks.
+			if ww.Status() < http.StatusBadRequest {
+				switch r.URL.Path {
+				case "/healthz", "/readyz", "/api/v1/health", "/api/v1/ready":
+					return
+				}
+			}
+
 			logger.Info("http_request",
 				slog.String("request_id", middleware.GetReqID(r.Context())),
 				slog.String("method", r.Method),

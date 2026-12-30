@@ -28,7 +28,8 @@ class AppConfig {
       apiBaseUrl: _envBaseUrl.isNotEmpty ? _envBaseUrl : _defaultBaseUrl(),
       publicWebUrl: _envPublicWebUrl,
       appEnv: _envName,
-      requestTimeout: const Duration(seconds: 15),
+      // Fast timeout so offline / down servers never stall the app on spinners.
+      requestTimeout: const Duration(seconds: 4),
     );
   }
 
